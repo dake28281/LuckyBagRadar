@@ -88,7 +88,7 @@ class ScreenshotTest {
     @Test
     fun homeScreen() {
         composeRule.setContent {
-            LuckyBagTheme { HomeScreen(onRoomClick = {}) }
+            LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
         }
         waitForText("个福袋进行中")
         save("01_home")
@@ -97,7 +97,7 @@ class ScreenshotTest {
     @Test
     fun homeFilteredByBeautyCategory() {
         composeRule.setContent {
-            LuckyBagTheme { HomeScreen(onRoomClick = {}) }
+            LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
         }
         waitForText("个福袋进行中")
         composeRule.onNodeWithText("美妆护肤").performClick()
@@ -108,7 +108,7 @@ class ScreenshotTest {
     @Test
     fun detailScreen() {
         composeRule.setContent {
-            LuckyBagTheme { DetailScreen(roomId = "room-04", onBack = {}) }
+            LuckyBagTheme { DetailScreen(roomId = "room-04", onBack = {}, onOpenLogin = {}) }
         }
         waitForText("进入直播间观看")
         save("03_detail_top")

@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dake.luckybagradar.LuckyBagApp
 import com.dake.luckybagradar.data.BagStatus
+import com.dake.luckybagradar.data.DouyinSessionStore
 import com.dake.luckybagradar.data.LiveRoom
 import com.dake.luckybagradar.data.LuckyBag
 import com.dake.luckybagradar.data.PrizeCategory
@@ -98,6 +99,7 @@ import kotlinx.coroutines.launch
 fun DetailScreen(
     roomId: String,
     onBack: () -> Unit,
+    onOpenLogin: () -> Unit,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as LuckyBagApp
@@ -106,6 +108,8 @@ fun DetailScreen(
         factory = remember(roomId) { DetailViewModel.factory(app.container.repository, roomId) },
     )
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val cookie by app.container.sessionStore.cookie.collectAsStateWithLifecycle()
+    val isLoggedIn = DouyinSessionStore.isLoggedInCookie(cookie)
     // 250ms 刷新一次，保证倒计时平滑跳动
     val now by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
@@ -242,6 +246,8 @@ fun DetailScreen(
                         bag = bag,
                         now = now,
                         onEnter = onEnterRoom,
+                        isLoggedIn = isLoggedIn,
+                        onLogin = onOpenLogin,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
@@ -522,6 +528,8 @@ private fun BagCard(
     bag: LuckyBag,
     now: Long,
     onEnter: () -> Unit,
+    isLoggedIn: Boolean,
+    onLogin: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accent = Color(bag.category.accent)
@@ -581,7 +589,7 @@ private fun BagCard(
 
         Spacer(Modifier.height(12.dp))
         if (!bag.detailAvailable) {
-            UnknownDetailPanel()
+            UnknownDetailPanel(isLoggedIn = isLoggedIn, onLogin = onLogin)
         } else {
             if (ongoing) {
                 OngoingPanel(bag = bag, remaining = remaining)
@@ -610,29 +618,45 @@ private fun BagCard(
 
 /** 真实福袋信号在网页端未返回明细时的说明面板（不展示伪造数字） */
 @Composable
-private fun UnknownDetailPanel() {
-    Row(
+private fun UnknownDetailPanel(isLoggedIn: Boolean, onLogin: () -> Unit) {
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFF1A1A24))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Icon(
-            Icons.Rounded.Lock,
-            contentDescription = null,
-            tint = TextTertiary,
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(15.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = "该直播间正在发放福袋。抖音网页端未返回奖品、倒计时和参与人数，请点击下方按钮进入直播间查看。",
-            fontSize = 12.sp,
-            color = TextSecondary,
-            lineHeight = 18.sp,
-        )
+        Row {
+            Icon(
+                Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = TextTertiary,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(15.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (isLoggedIn) {
+                    "该直播间正在发放福袋。抖音网页端暂未返回奖品、倒计时和参与人数（可能需要等待主播开奖或受平台风控限制），请点击下方按钮进入直播间查看。"
+                } else {
+                    "该直播间正在发放福袋。登录抖音后可读取福袋奖品、倒计时和参与人数；未登录时只能确认福袋正在发放。"
+                },
+                fontSize = 12.sp,
+                color = TextSecondary,
+                lineHeight = 18.sp,
+            )
+        }
+        if (!isLoggedIn) {
+            Spacer(Modifier.height(10.dp))
+            GradientButton(
+                text = "登录抖音查看福袋明细",
+                icon = Icons.Rounded.CardGiftcard,
+                onClick = onLogin,
+                modifier = Modifier.fillMaxWidth(),
+                height = 38.dp,
+            )
+        }
     }
 }
 

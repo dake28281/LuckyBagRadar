@@ -23,7 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +62,7 @@ import com.dake.luckybagradar.ui.components.ThinDivider
 import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.Bg
 import com.dake.luckybagradar.ui.theme.DouyinRed
+import com.dake.luckybagradar.ui.theme.Green
 import com.dake.luckybagradar.ui.theme.Outline
 import com.dake.luckybagradar.ui.theme.Surface
 import com.dake.luckybagradar.ui.theme.SurfaceHigh
@@ -73,6 +76,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun HomeScreen(
     onRoomClick: (String) -> Unit,
+    onLoginClick: () -> Unit,
     viewModel: HomeViewModel = viewModel(factory = HomeViewModel.Factory),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -92,8 +96,10 @@ fun HomeScreen(
         ) {
             HomeHeader(
                 isDemoData = state.isDemoData,
+                isLoggedIn = state.isLoggedIn,
                 isRefreshing = state.isRefreshing,
                 onRefresh = viewModel::refresh,
+                onLoginClick = onLoginClick,
             )
             Spacer(Modifier.height(14.dp))
             CategoryFilterRow(
@@ -147,8 +153,10 @@ fun HomeScreen(
 @Composable
 private fun HomeHeader(
     isDemoData: Boolean,
+    isLoggedIn: Boolean,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
+    onLoginClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -182,6 +190,8 @@ private fun HomeHeader(
                 color = TextSecondary,
             )
         }
+        LoginChip(loggedIn = isLoggedIn, onClick = onLoginClick)
+        Spacer(Modifier.width(2.dp))
         IconButton(onClick = onRefresh, enabled = !isRefreshing) {
             if (isRefreshing) {
                 CircularProgressIndicator(
@@ -193,6 +203,37 @@ private fun HomeHeader(
                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = TextPrimary)
             }
         }
+    }
+}
+
+/** 登录入口：未登录显示“登录”，已登录显示“已登录”（点击可管理登录态） */
+@Composable
+private fun LoginChip(loggedIn: Boolean, onClick: () -> Unit) {
+    val tint = if (loggedIn) Green else DouyinRed
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.45f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (loggedIn) Icons.Rounded.Verified else Icons.Rounded.Person,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(13.dp),
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(
+            text = if (loggedIn) "已登录" else "登录",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+        )
     }
 }
 

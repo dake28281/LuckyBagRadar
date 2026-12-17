@@ -121,6 +121,38 @@ class DouyinWebDataSourceTest {
     }
 
     @Test
+    fun parseLotteryBag_parsesWinnersWhenProvided() {
+        val now = 1_797_480_000_000L
+        val snapshot = DouyinWebDataSource.Companion.RoomSnapshot(
+            roomId = "1", webRid = "2", title = "t", anchorName = "a", anchorId = "a",
+            avatarUrl = null, fansCount = 0, onlineCount = 0,
+        )
+        val info = JSONObject(
+            """
+            {
+              "lottery_id_str": "1001",
+              "draw_time": ${(now - 10_000) / 1000},
+              "prize_info": {"name": "口红"},
+              "lucky_count": 2,
+              "candidate_num": 888,
+              "conditions": [{"type": 7}],
+              "lucky_users": [
+                {"nickname": "小幸运"},
+                {"user": {"nickname": "锦鲤本鲤"}}
+              ]
+            }
+            """.trimIndent()
+        )
+        val bag = DouyinWebDataSource.parseLotteryBag(info, snapshot, now)
+        assertNotNull(bag)
+        bag!!
+        assertEquals(BagStatus.DRAWN, bag.status)
+        assertEquals(2, bag.winners.size)
+        assertEquals("小幸运", bag.winners[0].nickname)
+        assertEquals("锦鲤本鲤", bag.winners[1].nickname)
+    }
+
+    @Test
     fun classifyAndCountHelpers() {
         assertEquals(PrizeCategory.DIGITAL, DouyinWebDataSource.classifyPrize("iPhone 17 Pro 手机"))
         assertEquals(PrizeCategory.GAMING, DouyinWebDataSource.classifyPrize("限定手办 游戏周边"))

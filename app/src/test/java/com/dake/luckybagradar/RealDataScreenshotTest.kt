@@ -72,7 +72,7 @@ class RealDataScreenshotTest {
     @Test
     fun realHome() {
         composeRule.setContent {
-            LuckyBagTheme { HomeScreen(onRoomClick = {}) }
+            LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
         }
         waitForText("点击进直播间查看")
         save("06_real_home")
@@ -81,7 +81,7 @@ class RealDataScreenshotTest {
     @Test
     fun realDetailUnknownSignal() {
         composeRule.setContent {
-            LuckyBagTheme { DetailScreen(roomId = "real-unknown", onBack = {}) }
+            LuckyBagTheme { DetailScreen(roomId = "real-unknown", onBack = {}, onOpenLogin = {}) }
         }
         waitForText("进入直播间观看")
         save("07_real_detail_unknown")
@@ -90,7 +90,7 @@ class RealDataScreenshotTest {
     @Test
     fun realDetailKnownBag() {
         composeRule.setContent {
-            LuckyBagTheme { DetailScreen(roomId = "real-known", onBack = {}) }
+            LuckyBagTheme { DetailScreen(roomId = "real-known", onBack = {}, onOpenLogin = {}) }
         }
         waitForText("进入直播间观看")
         save("08_real_detail_known")

@@ -6,17 +6,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.dake.luckybagradar.LuckyBagApp
 import com.dake.luckybagradar.ui.detail.DetailScreen
 import com.dake.luckybagradar.ui.home.HomeScreen
+import com.dake.luckybagradar.ui.login.LoginScreen
 
 private object Routes {
     const val HOME = "home"
     const val ROOM = "room/{roomId}"
+    const val LOGIN = "login"
 
     fun room(roomId: String): String = "room/$roomId"
 }
@@ -24,6 +28,10 @@ private object Routes {
 @Composable
 fun LuckyBagNavHost() {
     val navController = rememberNavController()
+    val context = LocalContext.current
+    val app = context.applicationContext as LuckyBagApp
+    val openLogin: () -> Unit = { navController.navigate(Routes.LOGIN) }
+
     NavHost(
         navController = navController,
         startDestination = Routes.HOME,
@@ -35,6 +43,7 @@ fun LuckyBagNavHost() {
         composable(Routes.HOME) {
             HomeScreen(
                 onRoomClick = { roomId -> navController.navigate(Routes.room(roomId)) },
+                onLoginClick = openLogin,
             )
         }
         composable(
@@ -45,6 +54,13 @@ fun LuckyBagNavHost() {
             DetailScreen(
                 roomId = roomId,
                 onBack = { navController.popBackStack() },
+                onOpenLogin = openLogin,
+            )
+        }
+        composable(Routes.LOGIN) {
+            LoginScreen(
+                onBack = { navController.popBackStack() },
+                onSessionChanged = { app.container.onSessionChanged() },
             )
         }
     }

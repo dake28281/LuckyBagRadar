@@ -2,7 +2,7 @@
 
 一款用来**搜寻抖音直播间正在进行中的福袋抽奖**的 Android App。首页聚合展示带福袋的直播间，点进详情页可以看福袋奖品分类、开奖倒计时、当前参与人数、中奖名单，并一键跳转抖音直播间观看/参与。
 
-> 默认使用**抖音直播网页端实时数据**（无需登录）：实时扫描正在发福袋的直播间，展示真实标题、主播、头像、粉丝数与在线人数；接口不可用时自动回退到内置演示数据。
+> 默认使用**抖音直播网页端实时数据**：实时扫描正在发福袋的直播间，展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；接口不可用时自动回退到内置演示数据。
 
 > 技术栈：Kotlin + Jetpack Compose（Material 3）+ Navigation Compose + Coroutines/StateFlow，minSdk 26 / targetSdk 35，单 Activity 纯 Compose 架构。
 
@@ -22,6 +22,8 @@
 | 实时首页 | 仅有福袋信号（未返回明细） | 拿到完整福袋明细 |
 | --- | --- | --- |
 | <img src="docs/screenshots/06_real_home.png" width="240"/> | <img src="docs/screenshots/07_real_detail_unknown.png" width="240"/> | <img src="docs/screenshots/08_real_detail_known.png" width="240"/> |
+
+首页右上角为**登录入口**（未登录显示红色「登录」，登录后显示绿色「已登录」）；未登录时详情页的福袋卡片会提示并引导登录。
 
 截图由 `ScreenshotTest`（Robolectric 原生图形渲染）在 JVM 上真实渲染导出，见下文「测试」。
 
@@ -49,15 +51,18 @@ LuckyBagRadar/
 │   │   ├── Models.kt               # LiveRoom / LuckyBag / Winner / PrizeCategory 等模型
 │   │   ├── LiveRoomDataSource.kt   # 数据源接口 + WinnerFactory（中奖名单生成）
 │   │   ├── MockLiveRoomDataSource.kt  # 内置 16 个直播间、37 个福袋的演示数据
-│   │   ├── DouyinWebDataSource.kt   # 抖音直播网页端实时数据源（真实房间 + 福袋信号/明细解析）
+│   │   ├── DouyinWebDataSource.kt   # 抖音直播网页端实时数据源（Feed 并发现 + a_bogus 签名请求福袋明细 + 房间缓存）
+│   │   ├── DouyinSessionStore.kt    # 登录态 Cookie 本地存储（SharedPreferences）
 │   │   └── LuckyBagRepository.kt   # 状态仓库：拉取数据 + 每秒心跳（参与人数增长、倒计时归零自动开奖）
 │   ├── ui/
-│   │   ├── LuckyBagNavHost.kt      # 导航：home → room/{roomId}
+│   │   ├── LuckyBagNavHost.kt      # 导航：home → room/{roomId}、login
 │   │   ├── theme/                  # 深色主题、配色（抖音红 / 青 / 琥珀）
 │   │   ├── components/             # 头像、分类标签、渐变按钮、倒计时胶囊等通用组件
 │   │   ├── home/                   # HomeViewModel + HomeScreen
-│   │   └── detail/                 # DetailViewModel + DetailScreen
+│   │   ├── detail/                 # DetailViewModel + DetailScreen
+│   │   └── login/                  # 登录页：WebView 登录抖音 / 粘贴 Cookie / 退出登录
 │   └── util/
+│       ├── ABogus.kt               # a_bogus 请求签名（SM3 + RC4 + 自定义 Base64）
 │       ├── Formatters.kt           # 数字/倒计时/中奖率/昵称脱敏格式化
 │       └── DouyinNavigator.kt      # 跳转抖音直播间 / 网页版 / 复制链接
 ├── app/src/test/.../ScreenshotTest.kt  # Robolectric 截图测试
@@ -72,7 +77,7 @@ LuckyBagRadar/
 ./gradlew testDebugUnitTest --tests "*ScreenshotTest*"   # 渲染界面截图到 /tmp/shots
 ```
 
-- 直接安装：把根目录的 `LuckyBagRadar-v0.1.0-debug.apk` 传到手机安装即可（Debug 签名）。
+- 直接安装：前往 Releases 下载对应版本的签名 APK 即可。
 - 推送到 GitHub `main` 分支后，Actions 会自动构建并上传 `LuckyBagRadar-debug-apk` 与 `screenshots` 两个产物。
 
 ### Release 签名
@@ -96,20 +101,33 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 
 ### 默认真实数据：`DouyinWebDataSource`
 
-不依赖任何第三方服务，直接请求抖音直播网页端（`live.douyin.com`，公开可访问、无需登录）：
+不依赖任何第三方服务，直接请求抖音直播网页端（`live.douyin.com`）：
 
-1. **发现福袋直播间**：连续拉取 `GET https://live.douyin.com/webcast/feed/`（每轮约 20 个直播间，3 轮去重合并），
+1. **发现福袋直播间**：并行分批拉取 `GET https://live.douyin.com/webcast/feed/`（每轮 20 个直播间，默认 **16 轮**去重合并），
    仅保留 `others.web_enter_benefit_point_data.has_ongoing_lottery == true` 的直播间。
    房间标题、主播昵称、抖音号、头像、粉丝数、在线人数均为接口返回的真实字段。
-2. **福袋明细**：对带福袋的房间调用 `GET https://live.douyin.com/webcast/lottery/melon/lottery_info/`，
-   若返回 `lottery_info`，解析真实奖品名、开奖时间、参与人数（`candidate_num`）、奖品份数、参与条件（口令/粉丝团等）。
-3. **实时刷新**：仓库每 60 秒自动重新扫描一次；前台点击刷新按钮立即重扫；真实模式不做任何人数模拟增长。
+2. **房间缓存**：本轮未出现的已发现房间会在内存中保留 15 分钟（最多 40 个），配合每 60 秒的自动刷新，
+   列表会持续累积更多正在进行福袋的直播间，避免一次扫描漏掉的房间立刻消失。
+3. **福袋明细（需要登录态 + 签名）**：对带福袋的房间调用 `GET https://live.douyin.com/webcast/lottery/melon/lottery_info/`：
+   - 请求携带 App 内登录后保存的**登录态 Cookie**；
+   - query 追加 `msToken` 并用 **`a_bogus` 签名**（`util/ABogus.kt` 纯 Kotlin 实现：SM3 + RC4 + 自定义 Base64，与网页端 webmssdk 算法一致，带单元测试向量）；
+   - 请求头带 `Referer: https://live.douyin.com/<webRid>` 与一致的桌面 Chrome UA。
+   接口返回 `lottery_info` 时解析真实奖品名、开奖时间、参与人数（`candidate_num`）、奖品份数、参与条件（口令/粉丝团等）。
+4. **实时刷新**：仓库每 60 秒自动重新扫描一次；前台点击刷新按钮立即重扫；登录/退出后会清空明细缓存并立即重拉；真实模式不做任何人数模拟增长。
+
+**登录入口与登录态**：
+
+- 首页右上角「登录」按钮进入登录页（`ui/login/LoginScreen.kt`）；登录页内嵌 WebView 打开 `https://live.douyin.com/`，用抖音扫码或验证码登录即可，
+  登录成功后自动从 `CookieManager` 收集 `www.douyin.com` + `live.douyin.com` 的 Cookie、合并去重并保存到本机 `SharedPreferences`（`DouyinSessionStore`）；
+- 也支持在登录页右上角「粘贴 Cookie」手动导入（需包含 `sessionid`）；已登录时登录页提供「退出登录」清除本地 Cookie；
+- Cookie 仅保存在本机，仅用于随请求发送给抖音网页端接口。
 
 **平台限制（如实展示，不伪造数据）**：
 
-- 未登录态下，`lottery_info` 多数情况返回空对象，此时只能确认真实房间「正在发福袋」，
-  界面会显示「福袋进行中 · 点击进直播间查看」，进入详情后引导跳转直播间，**不编造奖品、倒计时和参与人数**（对应 `LuckyBag.detailAvailable = false`）。
-- 抖音网页端不公开福袋中奖名单，已开奖福袋会提示「中奖名单以抖音直播间内公布为准」。
+- 未登录时 `lottery_info` 返回空对象，只能确认真实房间「正在发福袋」，界面显示「福袋进行中 · 点击进直播间查看」，
+  并在详情页提供「登录抖音查看福袋明细」按钮，**不编造奖品、倒计时和参与人数**（对应 `LuckyBag.detailAvailable = false`）。
+- 即使已登录，若平台风控要求验证或该场福袋未返回明细，仍会显示占位说明并引导进入直播间查看。
+- 中奖名单：仅在接口返回 `lucky_users` / `winner_list` 等字段时解析展示；抖音网页端通常不公开已开奖名单，此时提示「中奖名单以抖音直播间内公布为准」。
 - 若 Feed 请求失败或当前没有带福袋的直播间，会自动回退到内置演示数据，并在顶部显示「演示数据」徽标。
 - 想关闭真实数据、只用演示数据：把 `app/build.gradle.kts` 中 `USE_REAL_DOUYIN_DATA` 改为 `false`。
 
@@ -128,13 +146,15 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 
 - `ScreenshotTest`：演示数据模式界面（首页、筛选、详情）
 - `RealDataScreenshotTest`：真实数据模式界面（实时首页、福袋信号详情、完整明细详情）
-- `DouyinWebDataSourceTest`：Feed 过滤、福袋 JSON 解析、奖品分类与计数解析的单元测试
+- `DouyinWebDataSourceTest`：Feed 过滤、福袋 JSON/中奖名单解析、奖品分类与计数解析的单元测试
+- `ABogusTest`：a_bogus 签名算法确定性向量测试（SM3 / 签名结果与参考实现逐字节一致）
+- `DouyinSessionStoreTest`：登录态判断、Cookie 规范化与多域合并测试
 
 由于界面有每秒跳动的倒计时，测试里关闭了时钟自动推进（`autoAdvance = false`）并手动 pump 主线程 Looper。
 
 ## 后续可以做的
 
-- 支持导入抖音网页版登录 Cookie（配合请求签名）以读取需登录才返回的福袋明细
+- 登录态失效检测（接口返回未登录时提示重新登录）
 - 福袋开奖前本地提醒（WorkManager + 通知）
 - 收藏关注的直播间、搜索主播/奖品关键词
 - 中奖名单分页与「往期中奖」查看
