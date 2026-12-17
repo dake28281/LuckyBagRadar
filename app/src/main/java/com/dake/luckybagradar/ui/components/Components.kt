@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,10 +44,12 @@ import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.AvatarPalettes
 import com.dake.luckybagradar.ui.theme.DouyinCyan
 import com.dake.luckybagradar.ui.theme.DouyinRed
+import com.dake.luckybagradar.ui.theme.DouyinRedSoft
 import com.dake.luckybagradar.ui.theme.Outline
 import com.dake.luckybagradar.ui.theme.SurfaceVariant
 import com.dake.luckybagradar.ui.theme.TextPrimary
 import com.dake.luckybagradar.ui.theme.TextSecondary
+import com.dake.luckybagradar.ui.theme.TextTertiary
 import com.dake.luckybagradar.util.formatCountdown
 
 /** 主播头像：优先加载真实头像，失败/缺省时回退为渐变圆底 + 昵称首字，可选“直播中”角标 */
@@ -163,7 +166,7 @@ fun CategoryChip(
 ) {
     val shape = RoundedCornerShape(50)
     val bg = if (selected) accent else SurfaceVariant
-    val border = if (selected) accent else Outline
+    val border = if (selected) accent else Color.Transparent
     val textColor = if (selected) {
         if (accent.luminanceCompat() > 0.55f) Color(0xFF1A1408) else Color.White
     } else {
@@ -175,7 +178,7 @@ fun CategoryChip(
             .background(bg)
             .border(1.dp, border, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (emoji != null) {
@@ -247,6 +250,98 @@ fun CategoryFilterRow(
     }
 }
 
+/** 开奖倒计时可筛选的分钟档位 */
+val CountdownOptionsMinutes = listOf(2, 4, 6, 8, 10)
+
+/**
+ * 开奖倒计时筛选条：筛选在 2/4/6/8/10 分钟内即将开奖的福袋直播间。
+ * [selectedMinutes] 为 null 表示不限。
+ */
+@Composable
+fun CountdownFilterRow(
+    selectedMinutes: Int?,
+    onSelect: (Int?) -> Unit,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.Timer,
+                contentDescription = null,
+                tint = DouyinRed,
+                modifier = Modifier.size(13.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "开奖倒计时",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextSecondary,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "只看即将开奖",
+                fontSize = 10.sp,
+                color = TextTertiary,
+                maxLines = 1,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(contentPadding),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CountdownChip(
+                label = "不限",
+                selected = selectedMinutes == null,
+                onClick = { onSelect(null) },
+                modifier = Modifier.weight(1f).testTag("countdown_all"),
+            )
+            CountdownOptionsMinutes.forEach { minutes ->
+                CountdownChip(
+                    label = "${minutes}分钟内",
+                    selected = selectedMinutes == minutes,
+                    onClick = { onSelect(minutes) },
+                    modifier = Modifier.weight(1f).testTag("countdown_$minutes"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountdownChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) DouyinRed else SurfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
 /** 超级福袋角标（电商直播间专属抽奖） */
 @Composable
 fun SuperBagBadge(modifier: Modifier = Modifier, compact: Boolean = false) {
@@ -284,7 +379,7 @@ fun GradientButton(
         modifier = modifier
             .height(height)
             .clip(shape)
-            .background(Brush.horizontalGradient(listOf(Color(0xFFFE2C55), Color(0xFFFF5C7A))))
+            .background(Brush.horizontalGradient(listOf(DouyinRed, DouyinRedSoft)))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -349,7 +444,7 @@ fun CountdownPill(remainingMillis: Long, modifier: Modifier = Modifier) {
                 fontFamily = FontFamily.Monospace,
             )
             Spacer(Modifier.width(3.dp))
-            Text("后开奖", fontSize = 11.sp, color = Color(0xFFFFA3B4), fontWeight = FontWeight.Medium)
+            Text("后开奖", fontSize = 11.sp, color = DouyinRed.copy(alpha = 0.78f), fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -364,7 +459,7 @@ fun PrizePreviewChip(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF1B1B26))
+            .background(SurfaceVariant)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -373,7 +468,7 @@ fun PrizePreviewChip(
         Text(
             text = prizeName,
             fontSize = 11.sp,
-            color = Color(0xFFC9C9D8),
+            color = TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

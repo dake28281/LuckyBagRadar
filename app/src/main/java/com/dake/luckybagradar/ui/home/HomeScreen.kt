@@ -53,6 +53,7 @@ import com.dake.luckybagradar.data.LuckyBag
 import com.dake.luckybagradar.data.PrizeCategory
 import com.dake.luckybagradar.ui.components.AnchorAvatar
 import com.dake.luckybagradar.ui.components.CategoryFilterRow
+import com.dake.luckybagradar.ui.components.CountdownFilterRow
 import com.dake.luckybagradar.ui.components.CountdownPill
 import com.dake.luckybagradar.ui.components.DemoBadge
 import com.dake.luckybagradar.ui.components.InfoPill
@@ -65,8 +66,8 @@ import com.dake.luckybagradar.ui.theme.Bg
 import com.dake.luckybagradar.ui.theme.DouyinRed
 import com.dake.luckybagradar.ui.theme.Green
 import com.dake.luckybagradar.ui.theme.Outline
+import com.dake.luckybagradar.ui.theme.OutlineLight
 import com.dake.luckybagradar.ui.theme.Surface
-import com.dake.luckybagradar.ui.theme.SurfaceHigh
 import com.dake.luckybagradar.ui.theme.SurfaceVariant
 import com.dake.luckybagradar.ui.theme.TextPrimary
 import com.dake.luckybagradar.ui.theme.TextSecondary
@@ -95,21 +96,35 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            HomeHeader(
-                isDemoData = state.isDemoData,
-                isLoggedIn = state.isLoggedIn,
-                isRefreshing = state.isRefreshing,
-                onRefresh = viewModel::refresh,
-                onLoginClick = onLoginClick,
-            )
-            Spacer(Modifier.height(14.dp))
-            CategoryFilterRow(
-                categories = PrizeCategory.entries.toList(),
-                selected = state.selectedCategory,
-                onSelect = viewModel::selectCategory,
-                superSelected = state.superOnly,
-                onSelectSuper = viewModel::selectSuperFilter,
-            )
+            // 顶部白色区域（bilibili 风格：白色头部 + 圆角底边，下方浅灰列表区）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
+                    .background(Surface),
+            ) {
+                HomeHeader(
+                    isDemoData = state.isDemoData,
+                    isLoggedIn = state.isLoggedIn,
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = viewModel::refresh,
+                    onLoginClick = onLoginClick,
+                )
+                Spacer(Modifier.height(12.dp))
+                CategoryFilterRow(
+                    categories = PrizeCategory.entries.toList(),
+                    selected = state.selectedCategory,
+                    onSelect = viewModel::selectCategory,
+                    superSelected = state.superOnly,
+                    onSelectSuper = viewModel::selectSuperFilter,
+                )
+                Spacer(Modifier.height(10.dp))
+                CountdownFilterRow(
+                    selectedMinutes = state.countdownMinutes,
+                    onSelect = viewModel::selectCountdown,
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             Spacer(Modifier.height(12.dp))
             SummaryRow(
                 roomCount = state.rooms.size,
@@ -150,7 +165,8 @@ fun HomeScreen(
                     EmptyRooms(
                         category = state.selectedCategory,
                         superOnly = state.superOnly,
-                        onShowAll = { viewModel.selectCategory(null) },
+                        countdownMinutes = state.countdownMinutes,
+                        onClearFilters = viewModel::clearFilters,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -158,8 +174,8 @@ fun HomeScreen(
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(state.rooms, key = { it.id }) { room ->
                             RoomCard(
@@ -193,10 +209,10 @@ private fun HomeHeader(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "福袋雷达",
-                    fontSize = 26.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.ExtraBold,
                     style = TextStyle(
-                        brush = Brush.linearGradient(listOf(DouyinRed, Color(0xFFFF8A3D))),
+                        brush = Brush.linearGradient(listOf(DouyinRed, Color(0xFFFF9BB8))),
                         letterSpacing = 0.5.sp,
                     ),
                 )
@@ -239,8 +255,8 @@ private fun LoginChip(loggedIn: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(shape)
-            .background(tint.copy(alpha = 0.14f))
-            .border(1.dp, tint.copy(alpha = 0.45f), shape)
+            .background(tint.copy(alpha = 0.12f))
+            .border(1.dp, tint.copy(alpha = 0.3f), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -286,7 +302,8 @@ private fun SummaryRow(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .background(SurfaceVariant)
+                .background(Surface)
+                .border(1.dp, OutlineLight, RoundedCornerShape(50))
                 .padding(2.dp),
         ) {
             RoomSort.entries.forEach { mode ->
@@ -294,15 +311,15 @@ private fun SummaryRow(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (selected) SurfaceHigh else Color.Transparent)
+                        .background(if (selected) DouyinRed.copy(alpha = 0.12f) else Color.Transparent)
                         .clickable { onSortChange(mode) }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     Text(
                         text = mode.label,
                         fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) TextPrimary else TextTertiary,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) DouyinRed else TextSecondary,
                     )
                 }
             }
@@ -316,13 +333,13 @@ private fun RoomCard(
     now: Long,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(Surface)
-            .border(1.dp, Outline, shape)
+            .border(1.dp, OutlineLight, shape)
             .clickable(onClick = onClick)
             .padding(14.dp),
     ) {
@@ -330,7 +347,7 @@ private fun RoomCard(
             AnchorAvatar(
                 name = room.anchorName,
                 seed = room.avatarSeed,
-                size = 54.dp,
+                size = 52.dp,
                 showLiveBadge = true,
                 avatarUrl = room.avatarUrl,
             )
@@ -351,7 +368,7 @@ private fun RoomCard(
                         text = room.anchorName,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFFD5D5E0),
+                        color = TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -360,7 +377,7 @@ private fun RoomCard(
                     Text(
                         text = "${formatCount(room.fansCount)}粉丝",
                         fontSize = 11.sp,
-                        color = TextSecondary,
+                        color = TextTertiary,
                         maxLines = 1,
                     )
                 }
@@ -376,7 +393,7 @@ private fun RoomCard(
                     Text(
                         text = "${formatCount(room.onlineCount)}人在看",
                         fontSize = 11.sp,
-                        color = Color(0xFFFF8FA3),
+                        color = DouyinRed,
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -400,7 +417,7 @@ private fun RoomCard(
             )
         }
         Spacer(Modifier.height(12.dp))
-        ThinDivider()
+        ThinDivider(color = OutlineLight)
         Spacer(Modifier.height(10.dp))
 
         val ongoing = room.luckyBags
@@ -486,7 +503,8 @@ private fun RoomCard(
 private fun EmptyRooms(
     category: PrizeCategory?,
     superOnly: Boolean,
-    onShowAll: () -> Unit,
+    countdownMinutes: Int?,
+    onClearFilters: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -498,6 +516,7 @@ private fun EmptyRooms(
         Spacer(Modifier.height(10.dp))
         Text(
             text = when {
+                countdownMinutes != null -> "暂时没有在 ${countdownMinutes} 分钟内开奖的福袋直播间"
                 superOnly -> "暂时没有正在进行的「超级福袋」直播间"
                 category != null -> "「${category.label}」分类下暂时没有福袋"
                 else -> "暂时没有正在进行的福袋直播间"
@@ -505,10 +524,10 @@ private fun EmptyRooms(
             fontSize = 13.sp,
             color = TextSecondary,
         )
-        if (category != null || superOnly) {
+        if (category != null || superOnly || countdownMinutes != null) {
             Spacer(Modifier.height(6.dp))
-            TextButton(onClick = onShowAll) {
-                Text("查看全部分类", color = DouyinRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = onClearFilters) {
+                Text("清除筛选条件", color = DouyinRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

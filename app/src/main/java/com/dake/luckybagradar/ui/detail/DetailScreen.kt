@@ -132,10 +132,10 @@ fun DetailScreen(
         val room = state.room ?: return@enter
         when (DouyinNavigator.openLiveRoom(context, room)) {
             DouyinNavigator.Result.OPENED_APP ->
-                showMessage(if (state.isDemoData) "演示模式：已用示例房间号唤起抖音直播间" else "已唤起抖音直播间")
+                showMessage(if (state.isDemoData) "演示模式：已跳转抖音 APP（示例房间号）" else "已跳转抖音 APP 观看直播间")
 
             DouyinNavigator.Result.OPENED_WEB ->
-                showMessage(if (state.isDemoData) "演示模式：已通过浏览器打开直播间网页版" else "已通过浏览器打开直播间网页版")
+                showMessage(if (state.isDemoData) "演示模式：未安装抖音，已用浏览器打开网页版" else "未安装抖音，已用浏览器打开直播间网页版")
 
             DouyinNavigator.Result.FAILED -> {
                 DouyinNavigator.copyLink(context, room)
@@ -151,8 +151,8 @@ fun DetailScreen(
             SnackbarHost(snackbarHostState) { data ->
                 Snackbar(
                     snackbarData = data,
-                    containerColor = SurfaceHigh,
-                    contentColor = TextPrimary,
+                    containerColor = Color(0xFF2B2D33),
+                    contentColor = Color.White,
                     shape = RoundedCornerShape(12.dp),
                 )
             }
@@ -262,7 +262,7 @@ private fun DetailTopBar(isDemoData: Boolean, onBack: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Bg)
+            .background(Surface)
             .statusBarsPadding()
             .height(52.dp)
             .padding(horizontal = 4.dp),
@@ -303,8 +303,8 @@ private fun RoomHeader(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0xFF2B1622), Surface)))
-            .border(1.dp, Color(0xFF3C2331), shape)
+            .background(Brush.verticalGradient(listOf(Color(0xFFFFEEF3), Surface)))
+            .border(1.dp, Color(0xFFF6DCE4), shape)
             .padding(16.dp),
     ) {
         // 头像 + 昵称 + 分区
@@ -346,11 +346,11 @@ private fun RoomHeader(
             Text(
                 text = room.zone,
                 fontSize = 11.sp,
-                color = Color(0xFFFFB3C0),
+                color = DouyinRed,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(DouyinRed.copy(alpha = 0.16f))
+                    .background(DouyinRed.copy(alpha = 0.12f))
                     .padding(horizontal = 9.dp, vertical = 4.dp),
             )
         }
@@ -374,7 +374,7 @@ private fun RoomHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF101019))
+                .background(Color(0xFFF6F7F8))
                 .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -387,7 +387,7 @@ private fun RoomHeader(
             StatCell(
                 value = formatCount(room.onlineCount),
                 label = "在线人数",
-                valueColor = Color(0xFFFF8FA3),
+                valueColor = DouyinRed,
                 modifier = Modifier.weight(1f),
             )
             StatDivider()
@@ -414,7 +414,7 @@ private fun RoomHeader(
         if (isDemoData) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "演示模式：房间号为示例数据，接入真实数据源后将直达对应直播间",
+                text = "演示模式：房间号为示例数据；点击「进入直播间观看」将直接跳转抖音 APP",
                 fontSize = 10.sp,
                 color = TextTertiary,
                 lineHeight = 14.sp,
@@ -422,7 +422,7 @@ private fun RoomHeader(
         } else {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "数据来源：抖音直播网页端实时抓取，福袋详情以直播间内公布为准",
+                text = "点击「进入直播间观看」将直接跳转抖音 APP；数据来源：抖音直播网页端实时抓取，福袋详情以直播间内公布为准",
                 fontSize = 10.sp,
                 color = TextTertiary,
                 lineHeight = 14.sp,
@@ -436,10 +436,10 @@ private fun TagPill(text: String) {
     Text(
         text = text,
         fontSize = 11.sp,
-        color = Color(0xFFC5C5D6),
+        color = TextSecondary,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(Color(0x14FFFFFF))
+            .background(SurfaceVariant)
             .padding(horizontal = 8.dp, vertical = 3.dp),
     )
 }
@@ -475,8 +475,8 @@ private fun CopyLinkButton(onClick: () -> Unit) {
         modifier = Modifier
             .size(48.dp)
             .clip(shape)
-            .background(SurfaceHigh)
-            .border(1.dp, OutlineLight, shape)
+            .background(SurfaceVariant)
+            .border(1.dp, Outline, shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -628,7 +628,7 @@ private fun UnknownDetailPanel(isLoggedIn: Boolean, onLogin: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF1A1A24))
+            .background(SurfaceVariant)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row {
@@ -706,7 +706,7 @@ private fun OngoingPanel(bag: LuckyBag, remaining: Long) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF1A1A24))
+            .background(SurfaceVariant)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -743,7 +743,7 @@ private fun OngoingPanel(bag: LuckyBag, remaining: Long) {
             }
         }
         Spacer(Modifier.height(10.dp))
-        ThinDivider(color = Color(0xFF262633))
+        ThinDivider(color = Outline)
         Spacer(Modifier.height(8.dp))
         val odds = (bag.totalCount * 100.0 / bag.participants.coerceAtLeast(1)).coerceIn(0.0, 100.0)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -760,7 +760,7 @@ private fun DrawnPanel(bag: LuckyBag) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF1A1A24))
+            .background(SurfaceVariant)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -835,7 +835,7 @@ private fun WinnersSection(bag: LuckyBag) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF191922))
+                    .background(SurfaceVariant)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -871,7 +871,7 @@ private fun WinnerRow(winner: Winner) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF1A1A24))
+            .background(SurfaceVariant)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

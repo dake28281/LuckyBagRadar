@@ -119,6 +119,17 @@ class ScreenshotTest {
     }
 
     @Test
+    fun homeFilteredByCountdown() {
+        composeRule.setContent {
+            LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
+        }
+        waitForText("个福袋进行中")
+        composeRule.onNodeWithTag("countdown_4").performClick()
+        pump(6)
+        save("09_home_countdown_filter")
+    }
+
+    @Test
     fun detailScreen() {
         composeRule.setContent {
             LuckyBagTheme { DetailScreen(roomId = "room-04", onBack = {}, onOpenLogin = {}) }

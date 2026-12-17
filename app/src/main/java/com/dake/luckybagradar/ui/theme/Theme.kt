@@ -2,25 +2,26 @@ package com.dake.luckybagradar.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-private val AppColorScheme = darkColorScheme(
+private val AppColorScheme = lightColorScheme(
     primary = DouyinRed,
-    onPrimary = TextPrimary,
-    primaryContainer = androidx.compose.ui.graphics.Color(0xFF5C1224),
-    onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFFFFD9E0),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFE8EF),
+    onPrimaryContainer = Color(0xFFB4234D),
     secondary = DouyinCyan,
-    onSecondary = androidx.compose.ui.graphics.Color(0xFF003733),
-    secondaryContainer = androidx.compose.ui.graphics.Color(0xFF0E3B3A),
-    onSecondaryContainer = androidx.compose.ui.graphics.Color(0xFFB8FFFA),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE3F6FD),
+    onSecondaryContainer = Color(0xFF005A7D),
     tertiary = Amber,
-    onTertiary = androidx.compose.ui.graphics.Color(0xFF3D2A00),
-    tertiaryContainer = androidx.compose.ui.graphics.Color(0xFF4A3500),
-    onTertiaryContainer = androidx.compose.ui.graphics.Color(0xFFFFE2A8),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFFFF0DB),
+    onTertiaryContainer = Color(0xFF8A4A00),
     background = Bg,
     onBackground = TextPrimary,
     surface = Surface,
@@ -29,8 +30,8 @@ private val AppColorScheme = darkColorScheme(
     onSurfaceVariant = TextSecondary,
     outline = Outline,
     outlineVariant = OutlineLight,
-    error = androidx.compose.ui.graphics.Color(0xFFFF5A5F),
-    onError = TextPrimary,
+    error = Color(0xFFF25D59),
+    onError = Color.White,
 )
 
 private val AppTypography = Typography(

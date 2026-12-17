@@ -148,8 +148,8 @@ fun LoginScreen(
             SnackbarHost(snackbarHostState) { data ->
                 Snackbar(
                     snackbarData = data,
-                    containerColor = SurfaceHigh,
-                    contentColor = TextPrimary,
+                    containerColor = Color(0xFF2B2D33),
+                    contentColor = Color.White,
                     shape = RoundedCornerShape(12.dp),
                 )
             }
@@ -178,7 +178,7 @@ fun LoginScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(Color(0xFF0E0E16)),
+                        .background(Color.White),
                 ) {
                     DouyinLoginWebView(
                         modifier = Modifier.fillMaxSize(),
@@ -201,7 +201,7 @@ fun LoginScreen(
     if (showPasteDialog) {
         AlertDialog(
             onDismissRequest = { showPasteDialog = false },
-            containerColor = SurfaceHigh,
+            containerColor = Surface,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
             title = { Text("粘贴 Cookie 登录", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
@@ -257,7 +257,7 @@ private fun LoginTopBar(onBack: () -> Unit, onPaste: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Bg)
+            .background(Surface)
             .statusBarsPadding()
             .height(52.dp)
             .padding(horizontal = 4.dp),
@@ -404,7 +404,7 @@ private fun DouyinLoginWebView(
             settings.userAgentString = DouyinWebDataSource.USER_AGENT
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-            setBackgroundColor(android.graphics.Color.parseColor("#0E0E16"))
+            setBackgroundColor(android.graphics.Color.WHITE)
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {

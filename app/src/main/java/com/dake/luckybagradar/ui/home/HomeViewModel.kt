@@ -9,6 +9,7 @@ import com.dake.luckybagradar.LuckyBagApp
 import com.dake.luckybagradar.data.BagStatus
 import com.dake.luckybagradar.data.DouyinSessionStore
 import com.dake.luckybagradar.data.LiveRoom
+import com.dake.luckybagradar.data.LuckyBag
 import com.dake.luckybagradar.data.LuckyBagRepository
 import com.dake.luckybagradar.data.PrizeCategory
 import kotlinx.coroutines.Job
@@ -35,6 +36,8 @@ data class HomeUiState(
     val selectedCategory: PrizeCategory? = null,
     /** 是否只查看超级福袋 */
     val superOnly: Boolean = false,
+    /** 开奖倒计时筛选（分钟内），null 表示不限 */
+    val countdownMinutes: Int? = null,
     val ongoingBagCount: Int = 0,
     val sort: RoomSort = RoomSort.SOONEST,
     val isRefreshing: Boolean = false,
@@ -42,11 +45,16 @@ data class HomeUiState(
     val isLoggedIn: Boolean = false,
     /** 未登录时按分类筛选的提示（登录后可实时搜索抖音对应分类直播间） */
     val searchHint: String? = null,
-)
+) {
+    /** 是否存在任意筛选条件（用于空状态提供“清除筛选”） */
+    val hasActiveFilter: Boolean
+        get() = selectedCategory != null || superOnly || countdownMinutes != null
+}
 
 private data class HomeFilter(
     val category: PrizeCategory?,
     val superOnly: Boolean,
+    val countdownMinutes: Int?,
     val sort: RoomSort,
     val cookie: String,
 )
@@ -58,46 +66,68 @@ class HomeViewModel(
 
     private val selectedCategory = MutableStateFlow<PrizeCategory?>(null)
     private val superOnly = MutableStateFlow(false)
+    private val countdownMinutes = MutableStateFlow<Int?>(null)
     private val sort = MutableStateFlow(RoomSort.SOONEST)
+    private val nowTick = MutableStateFlow(System.currentTimeMillis())
     private var searchJob: Job? = null
 
-    private val filters = combine(selectedCategory, superOnly, sort, sessionStore.cookie) { category, superMode, sortMode, cookie ->
-        HomeFilter(category, superMode, sortMode, cookie)
+    private val filters = combine(
+        selectedCategory,
+        superOnly,
+        countdownMinutes,
+        sort,
+        sessionStore.cookie,
+    ) { category, superMode, limitMinutes, sortMode, cookie ->
+        HomeFilter(category, superMode, limitMinutes, sortMode, cookie)
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
         repository.rooms,
         repository.isRefreshing,
         repository.isDemoData,
-        filters,
-    ) { rooms, refreshing, demo, filter ->
-        val (category, superMode, sortMode, cookie) = filter
+        combine(filters, nowTick) { filter, now -> filter to now },
+    ) { rooms, refreshing, demo, (filter, now) ->
+        val category = filter.category
+        val superMode = filter.superOnly
+        val limitMillis = filter.countdownMinutes?.let { it * 60_000L }
+
+        fun scopeMatches(bag: LuckyBag): Boolean = when {
+            superMode -> bag.isSuper
+            category != null -> bag.category == category
+            else -> true
+        }
+
+        fun countdownMatches(bag: LuckyBag): Boolean =
+            limitMillis == null ||
+                (bag.endTimeMillis > 0 && bag.endTimeMillis - now <= limitMillis)
+
         val visible = rooms
             .filter { room ->
-                when {
-                    superMode -> room.luckyBags.any { it.isSuper }
+                val scopeOk = when {
+                    superMode -> room.luckyBags.any { scopeMatches(it) }
                     category != null -> room.hasCategory(category)
                     else -> true
                 }
+                val countdownOk = limitMillis == null || room.luckyBags.any { bag ->
+                    bag.status == BagStatus.ONGOING && countdownMatches(bag)
+                }
+                scopeOk && countdownOk
             }
-            .sortedWith(roomComparator(sortMode))
+            .sortedWith(roomComparator(filter.sort))
         val ongoingBags = visible.sumOf { room ->
             room.luckyBags.count { bag ->
-                bag.status == BagStatus.ONGOING && when {
-                    superMode -> bag.isSuper
-                    category != null -> bag.category == category
-                    else -> true
-                }
+                bag.status == BagStatus.ONGOING && scopeMatches(bag) && countdownMatches(bag)
             }
         }
-        val loggedIn = DouyinSessionStore.isLoggedInCookie(cookie)
+        val loggedIn = DouyinSessionStore.isLoggedInCookie(filter.cookie)
         HomeUiState(
             loading = rooms.isEmpty(),
             rooms = visible,
             selectedCategory = category,
             superOnly = superMode,
+            countdownMinutes = filter.countdownMinutes,
             ongoingBagCount = ongoingBags,
-            sort = sortMode,
+            sort = filter.sort,
             isRefreshing = refreshing,
             isDemoData = demo,
             isLoggedIn = loggedIn,
@@ -108,6 +138,13 @@ class HomeViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
 
     init {
+        // 每秒跳动，让“开奖倒计时”筛选随剩余时间实时更新
+        viewModelScope.launch {
+            while (true) {
+                delay(1_000)
+                nowTick.value = System.currentTimeMillis()
+            }
+        }
         // 登录成功后若已选中分类/超级福袋，自动按当前分类补一次定向搜索
         viewModelScope.launch {
             sessionStore.cookie.drop(1).collect { cookie ->
@@ -125,7 +162,7 @@ class HomeViewModel(
 
     /** 选择奖品分类：更新筛选并立即按该分类关键词搜寻相关福袋直播间 */
     fun selectCategory(category: PrizeCategory?) {
-        if (category != null) superOnly.value = false
+        superOnly.value = false
         selectedCategory.value = category
         triggerSearch(currentKeyword())
     }
@@ -135,6 +172,18 @@ class HomeViewModel(
         selectedCategory.value = null
         superOnly.value = true
         triggerSearch(SUPER_KEYWORD)
+    }
+
+    /** 选择开奖倒计时筛选项（2/4/6/8/10 分钟内），null 表示不限 */
+    fun selectCountdown(minutes: Int?) {
+        countdownMinutes.value = minutes
+    }
+
+    /** 清空全部分类、超级福袋与倒计时筛选 */
+    fun clearFilters() {
+        selectedCategory.value = null
+        superOnly.value = false
+        countdownMinutes.value = null
     }
 
     fun selectSort(sortMode: RoomSort) {

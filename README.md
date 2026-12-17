@@ -1,8 +1,8 @@
 # 福袋雷达 · LuckyBagRadar
 
-一款用来**搜寻抖音直播间正在进行中的福袋抽奖**的 Android App。首页聚合展示带福袋的直播间，点进详情页可以看福袋奖品分类、开奖倒计时、当前参与人数、中奖名单，并一键跳转抖音直播间观看/参与。
+一款用来**搜寻抖音直播间正在进行中的福袋抽奖**的 Android App。界面采用**浅色 bilibili 风格**（浅灰底 + 纯白圆角卡片 + 粉蓝品牌色），首页聚合展示带福袋的直播间，点进详情页可以看福袋奖品分类、开奖倒计时、当前参与人数、中奖名单，并一键直接跳转抖音 APP 观看/参与。
 
-> 默认使用**抖音直播网页端实时数据**：通过「推荐 Feed + 8 个内容分区页 + 登录态关键词搜索」多路搜寻正在发福袋的直播间，支持**超级福袋**筛选，切换奖品分类后会按该分类关键词重新搜索相关直播间；展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；接口不可用时自动回退到内置演示数据。
+> 默认使用**抖音直播网页端实时数据**：通过「推荐 Feed + 8 个内容分区页 + 登录态关键词搜索」多路搜寻正在发福袋的直播间，支持**超级福袋**与**开奖倒计时（2/4/6/8/10 分钟内）**筛选，切换奖品分类后会按该分类关键词重新搜索相关直播间；展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；接口不可用时自动回退到内置演示数据。
 
 > 技术栈：Kotlin + Jetpack Compose（Material 3）+ Navigation Compose + Coroutines/StateFlow，minSdk 26 / targetSdk 35，单 Activity 纯 Compose 架构。
 
@@ -13,9 +13,9 @@
 
 ## 界面截图
 
-| 首页（直播间列表） | 分类筛选 | 超级福袋筛选 | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
-| --- | --- | --- | --- | --- |
-| <img src="docs/screenshots/01_home.png" width="200"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="200"/> | <img src="docs/screenshots/05_home_super_filter.png" width="200"/> | <img src="docs/screenshots/03_detail_top.png" width="200"/> | <img src="docs/screenshots/04_detail_winners.png" width="200"/> |
+| 首页（直播间列表） | 分类筛选 | 超级福袋筛选 | 倒计时筛选（4 分钟内） | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
+| --- | --- | --- | --- | --- | --- |
+| <img src="docs/screenshots/01_home.png" width="180"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="180"/> | <img src="docs/screenshots/05_home_super_filter.png" width="180"/> | <img src="docs/screenshots/09_home_countdown_filter.png" width="180"/> | <img src="docs/screenshots/03_detail_top.png" width="180"/> | <img src="docs/screenshots/04_detail_winners.png" width="180"/> |
 
 真实数据模式（顶部为「实时数据」徽标）：
 
@@ -33,9 +33,11 @@
 | --- | --- | --- |
 | 1. 主页面显示直播间列表 | `ui/home/HomeScreen.kt` | LazyColumn 卡片列表，支持「即将开奖 / 人气优先」排序，含「即将开奖」置顶逻辑 |
 | 2. 标题、主播昵称、头像、粉丝数、在线人数 | `HomeScreen.kt` 的 `RoomCard`、`DetailScreen.kt` 的 `RoomHeader` | 头像为按种子生成的渐变头像 + 昵称首字，带「直播中」角标；数字自动格式化为 `8.2万` / `1,286` |
-| 3. 点击直播间展开详情页，可进入直播间观看 | `ui/detail/DetailScreen.kt`、`util/DouyinNavigator.kt` | 已安装抖音优先走 `snssdk1128://live?room_id=xxx` 深链唤起，否则用浏览器打开 `https://live.douyin.com/{webRid}`，都失败时自动复制链接；另提供「复制直播间链接」按钮 |
+| 3. 点击直播间进入详情页，点击「进入直播间观看」直接跳转抖音 APP | `ui/detail/DetailScreen.kt`、`util/DouyinNavigator.kt` | 通过 `snssdk1128://live?room_id=xxx` 深链并指定包名（`com.ss.android.ugc.aweme`，兼容极速版）直接拉起抖音 APP，不会落到浏览器；未安装抖音时才回退浏览器打开 `https://live.douyin.com/{webRid}`，都失败时自动复制链接；另提供「复制直播间链接」按钮 |
 | 4. 福袋奖品分类筛选 | `ui/components/Components.kt` 的 `CategoryFilterRow` | 首页按分类过滤直播间，切换分类后（已登录）自动按该分类关键词重新搜索抖音直播间；详情页按分类过滤该直播间的福袋；8 个奖品分类：手机数码 / 美妆护肤 / 美食生鲜 / 服饰鞋包 / 虚拟卡券 / 游戏周边 / 现金红包 / 家居百货 |
 | 4.1 超级福袋搜寻 | `HomeViewModel.selectSuperFilter`、`DouyinWebDataSource.detectSuperBag` | 分类条新增「⚡ 超级福袋」筛选：展示带超级福袋的直播间并显示金色角标；已登录时用“超级福袋”关键词定向搜索；识别依据为接口 super 标记、奖品/标题文本（“超级福袋”）或电商直播间福袋 |
+| 4.2 开奖倒计时筛选 | `ui/components/Components.kt` 的 `CountdownFilterRow`、`HomeViewModel.selectCountdown` | 可按「2 / 4 / 6 / 8 / 10 分钟内」筛选即将开奖的福袋直播间，每秒随倒计时实时更新；与分类、超级福袋筛选可叠加，空结果时可一键清除筛选 |
+| 4.3 浅色 bilibili 风格主题 | `ui/theme/Color.kt`、`ui/theme/Theme.kt` | 浅灰背景 + 纯白圆角卡片 + bilibili 粉（#FB7299）/ 蓝（#00AEEC），状态栏使用深色图标，详情页头部为粉色渐变卡片 |
 | 5. 福袋倒计时 | `OngoingPanel`、`CountdownPill` | 每秒刷新，列表页显示最近一个福袋的倒计时胶囊，详情页大号等宽数字；≤60 秒变红提醒；归零后自动切换为「已开奖」 |
 | 7. 福袋当前参与人数 | `OngoingPanel` / `DrawnPanel` | 每秒模拟增长（演示数据），同时展示中奖率与抽取人数 |
 | 8. 福袋中奖名单 | `WinnersSection` | 已开奖福袋展示中奖用户（脱敏昵称 + 头像 + 奖品）；进行中的福袋显示「开奖后公布」及抽取规则 |
@@ -57,7 +59,7 @@ LuckyBagRadar/
 │   │   └── LuckyBagRepository.kt   # 状态仓库：拉取数据 + 每秒心跳（参与人数增长、倒计时归零自动开奖）
 │   ├── ui/
 │   │   ├── LuckyBagNavHost.kt      # 导航：home → room/{roomId}、login
-│   │   ├── theme/                  # 深色主题、配色（抖音红 / 青 / 琥珀）
+│   │   ├── theme/                  # 浅色 bilibili 风格主题、配色（粉 / 蓝 / 琥珀）
 │   │   ├── components/             # 头像、分类标签、渐变按钮、倒计时胶囊等通用组件
 │   │   ├── home/                   # HomeViewModel + HomeScreen
 │   │   ├── detail/                 # DetailViewModel + DetailScreen
@@ -146,6 +148,7 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 - `homeScreen`：首页列表
 - `homeFilteredByBeautyCategory`：点击「美妆护肤」分类后的筛选结果
 - `homeFilteredBySuperBag`：点击「⚡ 超级福袋」后的筛选结果（含金色角标）
+- `homeFilteredByCountdown`：点击「4分钟内」开奖倒计时筛选后的结果
 - `detailScreen`：直播间详情页顶部、滚动后的已开奖福袋与中奖名单
 
 - `ScreenshotTest`：演示数据模式界面（首页、筛选、详情）
