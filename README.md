@@ -65,7 +65,8 @@ LuckyBagRadar/
 │   │   ├── LiveRoomDataSource.kt   # 数据源接口 + WinnerFactory（中奖名单生成）
 │   │   ├── MockLiveRoomDataSource.kt  # 内置 16 个直播间、37 个福袋的演示数据
 │   │   ├── DouyinWebDataSource.kt   # 抖音直播网页端实时数据源（Feed / 分区接口发现 + a_bogus 签名请求福袋明细 + 限流缓存 + 房间缓存）
-│   │   ├── DouyinSessionStore.kt    # 登录态 Cookie 本地存储（SharedPreferences）
+│   │   ├── DouyinSessionStore.kt    # 登录态 Cookie 加密本地存储（Android Keystore AES-256-GCM）
+│   │   ├── CookieCipher.kt          # Android Keystore 加解密（密钥不可导出，退出即销毁）
 │   │   └── LuckyBagRepository.kt   # 状态仓库：拉取数据 + 每秒心跳（参与人数增长、倒计时归零自动开奖）
 │   ├── ui/
 │   │   ├── LuckyBagNavHost.kt      # 导航：home → room/{roomId}、login
@@ -134,7 +135,7 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
    明细接口实测进房响应不返回福袋字段，因此不再请求进房接口；为避免一次刷新对数十个直播间同时发起大量签名请求触发平台风控（曾导致明细与倒计时全部返回空），明细请求最多 3 路并发、单轮最多 24 个房间、每个房间默认只请求一次（仅主入口失败时才换入口重试），未登录时不发起明细请求；已读取到的明细与开奖倒计时会缓存在内存中，单次读取失败不会让列表倒计时消失。
 4. **不读取弹幕；开奖时间兜底**：已完全移除 `webcast/im/fetch` 弹幕请求、protobuf 解析与相关界面展示，不再读取任何公屏弹幕。
    若 Feed / 分区等接口返回了真实的 `lottery_finish_time`，即使奖品与参与人数未返回，也会在列表卡片与详情页展示真实开奖倒计时，并保留「重新读取」按钮；其余缺失字段不伪造。
-5. **实时刷新**：仓库每 60 秒自动重新扫描一次；前台点击刷新按钮立即重扫；登录/退出后会清空明细缓存并立即重拉；真实模式不做任何人数模拟增长。
+5. **实时刷新**：仓库每 60 秒自动重新扫描一次（App 退到后台时暂停轮询，回到前台立即刷新并恢复）；前台点击刷新按钮立即重扫；登录/退出后会清空明细缓存并立即重拉；真实模式不做任何人数模拟增长。
 
 **登录入口与登录态**：
 
@@ -142,6 +143,15 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
   登录成功后自动从 `CookieManager` 收集 `www.douyin.com` + `live.douyin.com` 的 Cookie、合并去重并保存到本机 `SharedPreferences`（`DouyinSessionStore`）；
 - 也支持在登录页右上角「粘贴 Cookie」手动导入（需包含 `sessionid`）；已登录时登录页提供「退出登录」清除本地 Cookie；
 - Cookie 仅保存在本机，仅用于随请求发送给抖音网页端接口。
+
+**安全加固**：
+
+- **Cookie 加密存储**：登录态 Cookie 使用 Android Keystore 中不可导出的 AES-256-GCM 密钥加密后写入 `SharedPreferences`（随机 IV，密文 + IV Base64），磁盘上不出现明文；Keystore 不可用时只保留内存态，不回退明文落盘；旧版本遗留的明文 Cookie 会在启动时自动加密迁移并删除。
+- **退出登录彻底清理**：删除密文、销毁 Keystore 密钥，同时清除 WebView 的 Cookie、WebStorage 本地存储、表单与 HTTP 认证缓存，并触发一次未登录态刷新；旧密文无法再解密。
+- **禁止备份与明文流量**：`allowBackup=false` + `dataExtractionRules` 排除云备份/设备迁移；`usesCleartextTraffic=false` 且登录 WebView 仅允许加载 HTTPS 页面、禁用文件与 content 访问。
+- **日志脱敏**：代码不输出请求头与 Cookie 日志；对外提供 `DouyinSessionStore.redactCookie` 仅保留 Cookie 名并将值替换为 `***`。
+- **后台停止轮询**：所有 Activity 退到后台时暂停 60 秒定时轮询，回到前台后再刷新并恢复；降低无谓请求与平台风控风险。
+- **风险提示**：登录页提示「建议使用抖音小号登录、请勿分享 Cookie」；本工具仅用于个人学习研究，使用登录态访问非官方接口存在触发平台风控/限流的可能，请勿用主号或共享 Cookie。
 
 **平台限制（如实展示，不伪造数据）**：
 
@@ -175,7 +185,7 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 - `RealDataScreenshotTest`：真实数据模式界面（实时首页、福袋信号详情、完整明细详情）
 - `DouyinWebDataSourceTest`：Feed 过滤与开奖时间解析、结构化分区接口解析、分区页 SSR 解析、分区名称搜索解析、搜索接口解析（含 `lives.rawdata` 字符串）、超级福袋识别、福袋 JSON/中奖名单解析、奖品分类与计数解析的单元测试
 - `ABogusTest`：a_bogus 签名算法确定性向量测试（SM3 / 签名结果与参考实现逐字节一致）
-- `DouyinSessionStoreTest`：登录态判断、Cookie 规范化与多域合并测试
+- `DouyinSessionStoreTest`：登录态判断、Cookie 规范化与多域合并、日志脱敏、磁盘不落明文、旧版明文自动迁移、退出清除密文与密钥测试
 - `SearchTest`：关键词匹配（标题/奖品/多词、必须存在进行中福袋）与演示数据源搜索测试
 
 由于界面有每秒跳动的倒计时，测试里关闭了时钟自动推进（`autoAdvance = false`）并手动 pump 主线程 Looper。

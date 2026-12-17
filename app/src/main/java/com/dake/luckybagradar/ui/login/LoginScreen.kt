@@ -4,8 +4,10 @@ import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebViewDatabase
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -120,8 +122,21 @@ fun LoginScreen(
         session.updateCookie(normalized)
         CookieManager.getInstance().flush()
         onSessionChanged()
-        toast(if (source == "web") "登录成功，已保存登录态" else "Cookie 已保存")
+        toast(if (source == "web") "登录成功，登录态已加密保存" else "Cookie 已加密保存")
         onBack()
+    }
+
+    // 退出登录：除删除加密密文与密钥外，彻底清理 WebView 的 Cookie、本地存储与表单数据
+    fun clearWebLoginData() {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.removeAllCookies { cookieManager.flush() }
+        runCatching { WebStorage.getInstance().deleteAllData() }
+        runCatching {
+            val db = WebViewDatabase.getInstance(context)
+            @Suppress("DEPRECATION")
+            db.clearFormData()
+            db.clearHttpAuthUsernamePassword()
+        }
     }
 
     // 轮询 WebView 的 Cookie，一旦出现登录凭证立即保存（无需用户手动点按钮）
@@ -167,10 +182,9 @@ fun LoginScreen(
                 LoggedInPanel(
                     onLogout = {
                         session.clear()
-                        CookieManager.getInstance().removeAllCookies(null)
-                        CookieManager.getInstance().flush()
+                        clearWebLoginData()
                         onSessionChanged()
-                        toast("已退出登录")
+                        toast("已退出登录，本地 Cookie 与网页数据已清除")
                     },
                     onBack = onBack,
                 )
@@ -209,7 +223,7 @@ fun LoginScreen(
             text = {
                 Column {
                     Text(
-                        text = "如果网页登录不方便，可在已登录抖音的浏览器开发者工具中复制 Cookie（需包含 sessionid），粘贴到这里：",
+                        text = "如果网页登录不方便，可在已登录抖音的浏览器开发者工具中复制 Cookie（需包含 sessionid），粘贴到这里。Cookie 仅加密保存于本机，请勿分享给他人：",
                         fontSize = 12.sp,
                         color = TextSecondary,
                         lineHeight = 18.sp,
@@ -320,9 +334,9 @@ private fun LoginNotice(loggedIn: Boolean) {
         Spacer(Modifier.width(8.dp))
         Text(
             text = if (loggedIn) {
-                "已登录抖音。登录态 Cookie 仅保存在本机，用于读取福袋明细（奖品、倒计时、参与人数）。"
+                "已登录抖音。登录态 Cookie 已用系统 Keystore 加密，仅保存在本机，仅用于读取福袋明细（奖品、倒计时、参与人数）。"
             } else {
-                "在下方网页登录抖音账号后会自动保存登录态 Cookie（仅保存在本机），用于读取福袋奖品、倒计时与参与人数。"
+                "建议使用抖音小号登录。登录态 Cookie 会加密保存在本机（系统 Keystore），请勿分享给他人；退出登录会清除本地 Cookie 与网页数据。"
             },
             fontSize = 12.sp,
             color = TextSecondary,
@@ -408,6 +422,8 @@ private fun DouyinLoginWebView(
             settings.domStorageEnabled = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
             settings.userAgentString = DouyinWebDataSource.USER_AGENT
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -421,8 +437,8 @@ private fun DouyinLoginWebView(
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val url = request?.url?.toString().orEmpty()
-                    // 抖音登录相关域名都在 WebView 内打开；其它 App scheme（snssdk:// 等）直接拦截
-                    return !(url.startsWith("http://") || url.startsWith("https://"))
+                    // 只允许在 WebView 内加载 HTTPS 页面；明文 HTTP 与其它 App scheme（snssdk:// 等）直接拦截
+                    return !url.startsWith("https://")
                 }
             }
         }

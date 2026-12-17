@@ -49,7 +49,12 @@ class LuckyBagRepository(
     private val searchMutex = Mutex()
     private var tickerJob: Job? = null
     private var pollJob: Job? = null
+    private var resumeJob: Job? = null
     private var hasLoadedRemote = false
+
+    /** App 是否处于前台：切到后台暂停定时轮询，减少无谓请求与平台风控风险 */
+    @Volatile
+    private var foreground = true
 
     /** 当前生效的搜索关键词；非空时刷新与轮询都只返回该关键词的搜索结果 */
     @Volatile
@@ -74,9 +79,27 @@ class LuckyBagRepository(
             pollJob = scope.launch {
                 while (currentCoroutineContext().isActive) {
                     delay(POLL_MS)
+                    if (!foreground) continue
                     val searchKw = activeSearchKeyword
                     if (searchKw != null) search(searchKw, silent = true) else refresh()
                 }
+            }
+        }
+    }
+
+    /**
+     * 通知前后台切换：切到后台后定时轮询只等待、不再发起网络请求；
+     * 回到前台立即刷新一次（带短暂防抖，避免 Activity 重建时重复请求）并恢复轮询。
+     */
+    fun onForegroundChanged(isForeground: Boolean) {
+        if (foreground == isForeground) return
+        foreground = isForeground
+        resumeJob?.cancel()
+        resumeJob = null
+        if (isForeground) {
+            resumeJob = scope.launch {
+                delay(FOREGROUND_REFRESH_DEBOUNCE_MS)
+                if (foreground) refresh()
             }
         }
     }
@@ -87,6 +110,8 @@ class LuckyBagRepository(
         tickerJob = null
         pollJob?.cancel()
         pollJob = null
+        resumeJob?.cancel()
+        resumeJob = null
     }
 
     /**
@@ -275,6 +300,7 @@ class LuckyBagRepository(
     companion object {
         private const val TICK_MS = 1_000L
         private const val POLL_MS = 60_000L
+        private const val FOREGROUND_REFRESH_DEBOUNCE_MS = 400L
         private const val MAX_PARTICIPANTS = 99_999
     }
 }

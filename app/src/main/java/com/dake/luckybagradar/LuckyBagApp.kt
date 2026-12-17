@@ -1,7 +1,9 @@
 package com.dake.luckybagradar
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.os.Bundle
 import com.dake.luckybagradar.data.DouyinSessionStore
 import com.dake.luckybagradar.data.DouyinWebDataSource
 import com.dake.luckybagradar.data.LiveRoomDataSource
@@ -17,14 +19,45 @@ open class LuckyBagApp : Application() {
     lateinit var container: AppContainer
         private set
 
+    private var startedActivityCount = 0
+
     override fun onCreate() {
         super.onCreate()
         container = createContainer()
         container.repository.start()
+        registerForegroundTracking()
     }
 
     /** 测试可覆写为仅使用演示数据的容器，保证截图稳定 */
     protected open fun createContainer(): AppContainer = AppContainer(this)
+
+    /**
+     * 前后台监听：所有 Activity 都退到后台时暂停仓库的定时轮询，
+     * 回到前台后立即刷新一次并恢复轮询。
+     */
+    private fun registerForegroundTracking() {
+        registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivityCount++
+                if (startedActivityCount == 1) {
+                    container.repository.onForegroundChanged(true)
+                }
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+                if (startedActivityCount == 0) {
+                    container.repository.onForegroundChanged(false)
+                }
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+    }
 }
 
 /** 简单的依赖容器：全局唯一的仓库实例与登录态存储 */
@@ -38,7 +71,7 @@ class AppContainer(
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    /** 抖音登录态（Cookie）本地存储 */
+    /** 抖音登录态（Cookie）加密本地存储 */
     val sessionStore = DouyinSessionStore(appContext)
 
     private val dataSource: LiveRoomDataSource =

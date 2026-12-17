@@ -9,14 +9,18 @@ import kotlinx.coroutines.flow.asStateFlow
  * 抖音登录态（Cookie）本地存储。
  *
  * Cookie 由 App 内 WebView 登录后从 CookieManager 读取（或用户手动粘贴），
- * 仅保存在本机 SharedPreferences 中，用于给实时数据请求附上登录态。
+ * 使用 Android Keystore 中的 AES-256-GCM 密钥加密后保存在本机 SharedPreferences，
+ * 磁盘上不出现明文；仅用于给实时数据请求附上登录态。
  */
-class DouyinSessionStore(context: Context) {
+class DouyinSessionStore(
+    context: Context,
+    private val cipher: CookieCipher = CookieCipher(),
+) {
 
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _cookie = MutableStateFlow(prefs.getString(KEY_COOKIE, "").orEmpty())
+    private val _cookie = MutableStateFlow(loadCookie())
     val cookie: StateFlow<String> = _cookie.asStateFlow()
 
     private val _updatedAt = MutableStateFlow(prefs.getLong(KEY_UPDATED_AT, 0L))
@@ -25,28 +29,63 @@ class DouyinSessionStore(context: Context) {
     val isLoggedIn: Boolean
         get() = isLoggedInCookie(_cookie.value)
 
-    /** 保存新的 Cookie（会做规范化去重）；返回保存后的完整 Cookie */
+    /** 读取已保存的 Cookie：优先解密新格式；旧版本明文存储会自动加密迁移并删除明文 */
+    private fun loadCookie(): String {
+        val encrypted = prefs.getString(KEY_COOKIE_ENC, null)
+        if (!encrypted.isNullOrEmpty()) {
+            val plain = cipher.decrypt(encrypted)
+            if (plain != null) return normalizeCookie(plain)
+            // 密文损坏或密钥已失效：清掉无法解密的残留
+            prefs.edit().remove(KEY_COOKIE_ENC).apply()
+        }
+        val legacy = prefs.getString(KEY_COOKIE_LEGACY, null)
+        if (!legacy.isNullOrEmpty()) {
+            val normalized = normalizeCookie(legacy)
+            val reEncrypted = cipher.encrypt(normalized)
+            val editor = prefs.edit().remove(KEY_COOKIE_LEGACY)
+            if (reEncrypted != null) editor.putString(KEY_COOKIE_ENC, reEncrypted)
+            editor.apply()
+            // 加密不可用时只保留本次进程内存态，不再以明文写盘
+            return normalized
+        }
+        return ""
+    }
+
+    /** 保存新的 Cookie（会做规范化去重并加密落盘）；返回保存后的完整 Cookie */
     fun updateCookie(raw: String): String {
         val normalized = normalizeCookie(raw)
         val now = System.currentTimeMillis()
-        prefs.edit()
-            .putString(KEY_COOKIE, normalized)
+        val encrypted = cipher.encrypt(normalized)
+        val editor = prefs.edit()
+            .remove(KEY_COOKIE_LEGACY)
             .putLong(KEY_UPDATED_AT, now)
-            .apply()
+        if (encrypted != null) {
+            editor.putString(KEY_COOKIE_ENC, encrypted)
+        } else {
+            editor.remove(KEY_COOKIE_ENC)
+        }
+        editor.apply()
         _cookie.value = normalized
         _updatedAt.value = now
         return normalized
     }
 
+    /** 退出登录：删除密文、清除旧明文残留并销毁加密密钥 */
     fun clear() {
-        prefs.edit().remove(KEY_COOKIE).remove(KEY_UPDATED_AT).apply()
+        prefs.edit()
+            .remove(KEY_COOKIE_ENC)
+            .remove(KEY_COOKIE_LEGACY)
+            .remove(KEY_UPDATED_AT)
+            .apply()
+        cipher.destroyKey()
         _cookie.value = ""
         _updatedAt.value = 0L
     }
 
     companion object {
         private const val PREFS_NAME = "douyin_session"
-        private const val KEY_COOKIE = "cookie"
+        private const val KEY_COOKIE_ENC = "cookie_enc"
+        private const val KEY_COOKIE_LEGACY = "cookie"
         private const val KEY_UPDATED_AT = "updated_at"
 
         /** 判断 Cookie 中是否含有有效的登录凭证 */
@@ -56,6 +95,12 @@ class DouyinSessionStore(context: Context) {
                 val value = map[key].orEmpty()
                 value.length >= 8 && value != "0"
             }
+        }
+
+        /** 日志脱敏：只保留 Cookie 名，所有值替换为 ***，避免任何日志泄露登录凭证 */
+        fun redactCookie(cookie: String): String {
+            if (cookie.isBlank()) return ""
+            return parseCookiePairs(cookie).keys.joinToString("; ") { "$it=***" }
         }
 
         /** 把 Cookie 字符串解析为 name -> value（同名后者覆盖前者） */
