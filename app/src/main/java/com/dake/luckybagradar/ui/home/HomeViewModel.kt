@@ -45,6 +45,10 @@ data class HomeUiState(
     val isLoggedIn: Boolean = false,
     /** 未登录时按分类筛选的提示（登录后可实时搜索抖音对应分类直播间） */
     val searchHint: String? = null,
+    /** 正在重新读取福袋明细的直播间 id 集合 */
+    val retryingRoomIds: Set<String> = emptySet(),
+    /** 重新读取福袋明细后的提示文案（短暂展示） */
+    val retryNotice: String? = null,
 ) {
     /** 是否存在任意筛选条件（用于空状态提供“清除筛选”） */
     val hasActiveFilter: Boolean
@@ -59,6 +63,13 @@ private data class HomeFilter(
     val cookie: String,
 )
 
+private data class RetryFilterState(
+    val filter: HomeFilter,
+    val now: Long,
+    val retrying: Set<String>,
+    val notice: String?,
+)
+
 class HomeViewModel(
     private val repository: LuckyBagRepository,
     private val sessionStore: DouyinSessionStore,
@@ -68,6 +79,8 @@ class HomeViewModel(
     private val superOnly = MutableStateFlow(false)
     private val countdownMinutes = MutableStateFlow<Int?>(null)
     private val sort = MutableStateFlow(RoomSort.SOONEST)
+    private val retryingRoomIds = MutableStateFlow<Set<String>>(emptySet())
+    private val retryNotice = MutableStateFlow<String?>(null)
     private val nowTick = MutableStateFlow(System.currentTimeMillis())
     private var searchJob: Job? = null
 
@@ -85,8 +98,13 @@ class HomeViewModel(
         repository.rooms,
         repository.isRefreshing,
         repository.isDemoData,
-        combine(filters, nowTick) { filter, now -> filter to now },
-    ) { rooms, refreshing, demo, (filter, now) ->
+        combine(filters, nowTick, retryingRoomIds, retryNotice) { filter, now, retrying, notice ->
+            RetryFilterState(filter, now, retrying, notice)
+        },
+    ) { rooms, refreshing, demo, combined ->
+        val filter = combined.filter
+        val now = combined.now
+        val retrying = combined.retrying
         val category = filter.category
         val superMode = filter.superOnly
         val limitMillis = filter.countdownMinutes?.let { it * 60_000L }
@@ -134,6 +152,8 @@ class HomeViewModel(
             searchHint = if (!demo && !loggedIn && (category != null || superMode)) {
                 "登录后可实时搜索抖音「${if (superMode) "超级福袋" else category?.label.orEmpty()}」直播间，当前仅筛选已发现结果"
             } else null,
+            retryingRoomIds = retrying,
+            retryNotice = combined.notice,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
 
@@ -188,6 +208,22 @@ class HomeViewModel(
 
     fun selectSort(sortMode: RoomSort) {
         sort.value = sortMode
+    }
+
+    /** 重新读取指定直播间的福袋明细（刷新后列表即可展示福袋内容与开奖倒计时） */
+    fun retryRoomDetail(roomId: String) {
+        if (roomId in retryingRoomIds.value) return
+        retryingRoomIds.value = retryingRoomIds.value + roomId
+        viewModelScope.launch {
+            val ok = runCatching { repository.refreshRoomDetail(roomId) }.getOrDefault(false)
+            retryingRoomIds.value = retryingRoomIds.value - roomId
+            val notice = if (ok) "已读取到福袋明细，倒计时已更新" else "仍未读取到福袋内容，请确认已登录抖音后重试"
+            retryNotice.value = notice
+            launch {
+                delay(3500)
+                if (retryNotice.value == notice) retryNotice.value = null
+            }
+        }
     }
 
     fun refresh() {

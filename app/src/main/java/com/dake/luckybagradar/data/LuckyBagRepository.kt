@@ -95,6 +95,20 @@ class LuckyBagRepository(
         }
     }
 
+    /**
+     * 强制重新读取某个直播间的福袋明细（奖品、倒计时、参与人数）。
+     * @return 是否成功读取到福袋明细
+     */
+    suspend fun refreshRoomDetail(roomId: String): Boolean {
+        if (remoteIsDemo || _isDemoData.value) return false
+        val updated = runCatching { remoteSource.refreshRoomDetail(roomId) }.getOrNull() ?: return false
+        val hasDetail = updated.luckyBags.any { it.detailAvailable }
+        if (hasDetail) {
+            _rooms.value = _rooms.value.map { room -> if (room.id == updated.id) updated else room }
+        }
+        return hasDetail
+    }
+
     private fun tick() {
         val now = System.currentTimeMillis()
         if (!_isDemoData.value) {

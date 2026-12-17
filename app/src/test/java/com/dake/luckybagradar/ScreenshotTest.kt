@@ -97,11 +97,24 @@ class ScreenshotTest {
     }
 
     @Test
+    fun homeFilterPanelExpanded() {
+        composeRule.setContent {
+            LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
+        }
+        waitForText("个福袋进行中")
+        composeRule.onNodeWithTag("filter_toggle").performClick()
+        pump(6)
+        save("10_home_filter_expanded")
+    }
+
+    @Test
     fun homeFilteredByBeautyCategory() {
         composeRule.setContent {
             LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
         }
         waitForText("个福袋进行中")
+        composeRule.onNodeWithTag("filter_toggle").performClick()
+        pump(4)
         composeRule.onNodeWithText("美妆护肤").performClick()
         pump(6)
         save("02_home_filtered_beauty")
@@ -113,6 +126,8 @@ class ScreenshotTest {
             LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
         }
         waitForText("个福袋进行中")
+        composeRule.onNodeWithTag("filter_toggle").performClick()
+        pump(4)
         composeRule.onNodeWithTag("filter_super").performClick()
         pump(6)
         save("05_home_super_filter")
@@ -124,6 +139,8 @@ class ScreenshotTest {
             LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
         }
         waitForText("个福袋进行中")
+        composeRule.onNodeWithTag("filter_toggle").performClick()
+        pump(4)
         composeRule.onNodeWithTag("countdown_4").performClick()
         pump(6)
         save("09_home_countdown_filter")

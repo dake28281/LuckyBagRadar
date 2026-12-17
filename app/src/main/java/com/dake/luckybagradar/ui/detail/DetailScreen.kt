@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -40,10 +41,13 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,11 +124,40 @@ fun DetailScreen(
     }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    var retryingDetail by remember { mutableStateOf(false) }
 
     fun showMessage(message: String) {
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    fun retryBagDetail() {
+        if (retryingDetail) return
+        retryingDetail = true
+        scope.launch {
+            val ok = runCatching { viewModel.retryRoomDetail() }.getOrDefault(false)
+            retryingDetail = false
+            showMessage(
+                when {
+                    ok -> "已读取到福袋明细"
+                    isLoggedIn -> "仍未读取到福袋内容，请稍后重试"
+                    else -> "请先登录抖音后再重新读取"
+                }
+            )
+        }
+    }
+
+    // 已登录且福袋内容未读取到时：进入详情页 / 登录后自动重新读取一次
+    val unknownDetail = state.room?.let { room ->
+        room.ongoingBags.isNotEmpty() && room.ongoingBags.all { !it.detailAvailable }
+    } == true
+    LaunchedEffect(roomId, isLoggedIn, unknownDetail, state.isDemoData) {
+        if (isLoggedIn && unknownDetail && !state.isDemoData) {
+            retryingDetail = true
+            runCatching { viewModel.retryRoomDetail() }
+            retryingDetail = false
         }
     }
 
@@ -248,7 +281,9 @@ fun DetailScreen(
                         now = now,
                         onEnter = onEnterRoom,
                         isLoggedIn = isLoggedIn,
+                        retryingDetail = retryingDetail,
                         onLogin = onOpenLogin,
+                        onRetryDetail = ::retryBagDetail,
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                 }
@@ -530,7 +565,9 @@ private fun BagCard(
     now: Long,
     onEnter: () -> Unit,
     isLoggedIn: Boolean,
+    retryingDetail: Boolean,
     onLogin: () -> Unit,
+    onRetryDetail: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accent = Color(bag.category.accent)
@@ -576,7 +613,7 @@ private fun BagCard(
                     )
                 } else {
                     Text(
-                        text = "奖品、倒计时与参与人数需进入直播间查看",
+                        text = "福袋内容未读取到，可点击下方按钮重新读取",
                         fontSize = 11.sp,
                         color = TextSecondary,
                         maxLines = 1,
@@ -594,7 +631,12 @@ private fun BagCard(
 
         Spacer(Modifier.height(12.dp))
         if (!bag.detailAvailable) {
-            UnknownDetailPanel(isLoggedIn = isLoggedIn, onLogin = onLogin)
+            UnknownDetailPanel(
+                isLoggedIn = isLoggedIn,
+                retrying = retryingDetail,
+                onLogin = onLogin,
+                onRetry = onRetryDetail,
+            )
         } else {
             if (ongoing) {
                 OngoingPanel(bag = bag, remaining = remaining)
@@ -621,9 +663,14 @@ private fun BagCard(
     }
 }
 
-/** 真实福袋信号在网页端未返回明细时的说明面板（不展示伪造数字） */
+/** 真实福袋信号在网页端未返回明细时的说明面板（不展示伪造数字，提供重新读取） */
 @Composable
-private fun UnknownDetailPanel(isLoggedIn: Boolean, onLogin: () -> Unit) {
+private fun UnknownDetailPanel(
+    isLoggedIn: Boolean,
+    retrying: Boolean,
+    onLogin: () -> Unit,
+    onRetry: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -643,17 +690,17 @@ private fun UnknownDetailPanel(isLoggedIn: Boolean, onLogin: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = if (isLoggedIn) {
-                    "该直播间正在发放福袋。抖音网页端暂未返回奖品、倒计时和参与人数（可能需要等待主播开奖或受平台风控限制），请点击下方按钮进入直播间查看。"
+                    "福袋内容未读取到：抖音网页端暂未返回奖品、倒计时与参与人数（可能受平台风控或数据延迟），可点击下方「重新读取福袋内容」再次尝试，或进入直播间查看。"
                 } else {
-                    "该直播间正在发放福袋。登录抖音后可读取福袋奖品、倒计时和参与人数；未登录时只能确认福袋正在发放。"
+                    "福袋内容未读取到：该直播间正在发放福袋，登录抖音后可重新读取奖品、倒计时与参与人数。"
                 },
                 fontSize = 12.sp,
                 color = TextSecondary,
                 lineHeight = 18.sp,
             )
         }
+        Spacer(Modifier.height(10.dp))
         if (!isLoggedIn) {
-            Spacer(Modifier.height(10.dp))
             GradientButton(
                 text = "登录抖音查看福袋明细",
                 icon = Icons.Rounded.CardGiftcard,
@@ -661,6 +708,43 @@ private fun UnknownDetailPanel(isLoggedIn: Boolean, onLogin: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
                 height = 38.dp,
             )
+            Spacer(Modifier.height(8.dp))
+        }
+        RetryDetailButton(retrying = retrying, onClick = onRetry)
+    }
+}
+
+@Composable
+private fun RetryDetailButton(retrying: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(shape)
+            .background(Surface)
+            .border(1.dp, DouyinRed.copy(alpha = 0.4f), shape)
+            .clickable(enabled = !retrying, onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (retrying) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                color = DouyinRed,
+                strokeWidth = 2.dp,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("正在重新读取…", fontSize = 13.sp, color = DouyinRed, fontWeight = FontWeight.Bold)
+        } else {
+            Icon(
+                Icons.Rounded.Refresh,
+                contentDescription = null,
+                tint = DouyinRed,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("重新读取福袋内容", fontSize = 13.sp, color = DouyinRed, fontWeight = FontWeight.Bold)
         }
     }
 }

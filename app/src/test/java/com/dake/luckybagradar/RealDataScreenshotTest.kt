@@ -74,7 +74,7 @@ class RealDataScreenshotTest {
         composeRule.setContent {
             LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
         }
-        waitForText("点击进直播间查看")
+        waitForText("重新读取")
         save("06_real_home")
     }
 

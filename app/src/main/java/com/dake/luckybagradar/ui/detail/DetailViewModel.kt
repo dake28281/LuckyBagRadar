@@ -74,6 +74,9 @@ class DetailViewModel(
         selectedCategory.value = category
     }
 
+    /** 强制重新读取当前直播间的福袋明细；返回是否成功读取到 */
+    suspend fun retryRoomDetail(): Boolean = repository.refreshRoomDetail(roomId)
+
     companion object {
         fun factory(repository: LuckyBagRepository, roomId: String): ViewModelProvider.Factory =
             viewModelFactory {

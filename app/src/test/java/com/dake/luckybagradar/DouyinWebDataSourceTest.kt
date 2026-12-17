@@ -249,4 +249,36 @@ class DouyinWebDataSourceTest {
         val textBag = DouyinWebDataSource.parseLotteryBag(byText, normal, now)!!
         assertTrue(textBag.isSuper)
     }
+
+    @Test
+    fun parseLotteryBag_fallsBackToCountDownWhenDrawTimeMissing() {
+        val now = 1_797_492_000_000L
+        val snapshot = DouyinWebDataSource.Companion.RoomSnapshot(
+            roomId = "1", webRid = "2", title = "普通直播间", anchorName = "a", anchorId = "a",
+            avatarUrl = null, fansCount = 0, onlineCount = 0,
+        )
+        val info = JSONObject(
+            """{"count_down": 600, "lucky_count": 3, "candidate_num": 12, "prize_info": {"name": "大牌口红"}}"""
+        )
+        val bag = DouyinWebDataSource.parseLotteryBag(info, snapshot, now, serverNowMillis = now)!!
+        assertEquals(now + 600_000L, bag.endTimeMillis)
+        assertEquals(now, bag.startTimeMillis)
+        assertTrue(bag.detailAvailable)
+        assertEquals("大牌口红", bag.prizeName)
+        assertEquals(PrizeCategory.BEAUTY, bag.category)
+    }
+
+    @Test
+    fun parseLotteryBag_usesCurrentTimeFieldForCountDown() {
+        val now = 1_797_492_000_000L
+        val snapshot = DouyinWebDataSource.Companion.RoomSnapshot(
+            roomId = "1", webRid = "2", title = "普通直播间", anchorName = "a", anchorId = "a",
+            avatarUrl = null, fansCount = 0, onlineCount = 0,
+        )
+        val info = JSONObject(
+            """{"count_down": 120, "current_time": 1797492000, "lucky_count": 1, "prize_info": {"name": "零食大礼包"}}"""
+        )
+        val bag = DouyinWebDataSource.parseLotteryBag(info, snapshot, now)!!
+        assertEquals(1_797_492_120_000L, bag.endTimeMillis)
+    }
 }

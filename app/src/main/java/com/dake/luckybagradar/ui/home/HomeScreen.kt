@@ -1,5 +1,6 @@
 package com.dake.luckybagradar.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +24,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
@@ -34,12 +38,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +90,8 @@ fun HomeScreen(
     viewModel: HomeViewModel = viewModel(factory = HomeViewModel.Factory),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // 分类与倒计时筛选默认折叠收起，节省列表空间
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     // 驱动卡片上的福袋倒计时刷新
     val now by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
@@ -111,18 +121,30 @@ fun HomeScreen(
                     onLoginClick = onLoginClick,
                 )
                 Spacer(Modifier.height(12.dp))
-                CategoryFilterRow(
-                    categories = PrizeCategory.entries.toList(),
-                    selected = state.selectedCategory,
-                    onSelect = viewModel::selectCategory,
-                    superSelected = state.superOnly,
-                    onSelectSuper = viewModel::selectSuperFilter,
+                FilterToggleBar(
+                    summary = filterSummary(state),
+                    activeCount = activeFilterCount(state),
+                    expanded = filtersExpanded,
+                    onToggle = { filtersExpanded = !filtersExpanded },
                 )
-                Spacer(Modifier.height(10.dp))
-                CountdownFilterRow(
-                    selectedMinutes = state.countdownMinutes,
-                    onSelect = viewModel::selectCountdown,
-                )
+                AnimatedVisibility(visible = filtersExpanded) {
+                    Column {
+                        Spacer(Modifier.height(10.dp))
+                        CategoryFilterRow(
+                            categories = PrizeCategory.entries.toList(),
+                            selected = state.selectedCategory,
+                            onSelect = viewModel::selectCategory,
+                            superSelected = state.superOnly,
+                            onSelectSuper = viewModel::selectSuperFilter,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        CountdownFilterRow(
+                            selectedMinutes = state.countdownMinutes,
+                            onSelect = viewModel::selectCountdown,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
             }
             Spacer(Modifier.height(12.dp))
@@ -153,6 +175,17 @@ fun HomeScreen(
                     }
                 }
             }
+            val notice = state.retryNotice
+            if (notice != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = notice,
+                    fontSize = 11.sp,
+                    color = if (notice.startsWith("已读取")) Green else DouyinRed,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    lineHeight = 15.sp,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             when {
                 state.loading -> {
@@ -181,12 +214,130 @@ fun HomeScreen(
                             RoomCard(
                                 room = room,
                                 now = now,
+                                retrying = room.id in state.retryingRoomIds,
+                                onRetryDetail = { viewModel.retryRoomDetail(room.id) },
                                 onClick = { onRoomClick(room.id) },
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+private fun filterSummary(state: HomeUiState): String = buildList {
+    when {
+        state.superOnly -> add("超级福袋")
+        state.selectedCategory != null -> add(state.selectedCategory.label)
+    }
+    state.countdownMinutes?.let { add("${it}分钟内开奖") }
+}.joinToString(" · ").ifEmpty { "全部分类 · 不限倒计时" }
+
+private fun activeFilterCount(state: HomeUiState): Int {
+    var count = 0
+    if (state.superOnly || state.selectedCategory != null) count++
+    if (state.countdownMinutes != null) count++
+    return count
+}
+
+/** 可折叠筛选栏：点击展开/收起分类与开奖倒计时筛选 */
+@Composable
+private fun FilterToggleBar(
+    summary: String,
+    activeCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceVariant)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .testTag("filter_toggle"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Rounded.FilterList,
+            contentDescription = null,
+            tint = DouyinRed,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text("筛选", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = summary,
+            fontSize = 12.sp,
+            color = if (activeCount > 0) DouyinRed else TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (activeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(DouyinRed),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "$activeCount",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(
+            text = if (expanded) "收起" else "展开",
+            fontSize = 12.sp,
+            color = TextSecondary,
+        )
+        Icon(
+            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = if (expanded) "收起筛选" else "展开筛选",
+            tint = TextSecondary,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+/** 列表卡片上的“重新读取福袋明细”按钮 */
+@Composable
+private fun RetryDetailChip(retrying: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(DouyinRed.copy(alpha = 0.12f))
+            .border(1.dp, DouyinRed.copy(alpha = 0.3f), shape)
+            .clickable(enabled = !retrying, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (retrying) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(11.dp),
+                color = DouyinRed,
+                strokeWidth = 1.5.dp,
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("重新读取中…", fontSize = 11.sp, color = DouyinRed, fontWeight = FontWeight.Medium)
+        } else {
+            Icon(
+                Icons.Rounded.Refresh,
+                contentDescription = null,
+                tint = DouyinRed,
+                modifier = Modifier.size(12.dp),
+            )
+            Spacer(Modifier.width(3.dp))
+            Text("重新读取", fontSize = 11.sp, color = DouyinRed, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -331,6 +482,8 @@ private fun SummaryRow(
 private fun RoomCard(
     room: LiveRoom,
     now: Long,
+    retrying: Boolean,
+    onRetryDetail: () -> Unit,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
@@ -440,12 +593,13 @@ private fun RoomCard(
                         tint = Amber,
                     )
                 } else {
-                    // 真实数据仅捕获到“福袋进行中”信号（网页端未返回明细），不展示伪造倒计时
+                    // 真实数据未读取到福袋明细：不伪造倒计时，提供“重新读取”
                     InfoPill(
                         icon = Icons.Rounded.CardGiftcard,
-                        text = "福袋进行中 · 点击进直播间查看",
+                        text = "福袋内容未读取到",
                         tint = Amber,
                     )
+                    RetryDetailChip(retrying = retrying, onClick = onRetryDetail)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -467,7 +621,7 @@ private fun RoomCard(
                 }
             } else {
                 Text(
-                    text = "实时的福袋信号；奖品与倒计时请进入直播间查看",
+                    text = "重新读取成功后将在此展示福袋奖品与开奖倒计时",
                     fontSize = 11.sp,
                     color = TextTertiary,
                     maxLines = 1,

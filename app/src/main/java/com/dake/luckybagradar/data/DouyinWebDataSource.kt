@@ -154,9 +154,10 @@ class DouyinWebDataSource(
                     val inFeed = discovered.containsKey(snapshot.roomId)
                     // 登录态下：缓存房间按需重试/刷新明细（至少间隔 DETAIL_REFRESH_MS）；
                     // 未登录时只对当轮发现的房间请求明细，避免无意义的高频请求
-                    val staleForLogin = cookie.isNotEmpty() &&
-                        now - cached.lastAttemptAt > DETAIL_REFRESH_MS &&
-                        (cached.detail == null || now - cached.detailAt > DETAIL_REFRESH_MS)
+                    val retryInterval = if (cached.detail == null) DETAIL_RETRY_MS else DETAIL_REFRESH_MS
+                    val staleForLogin = loggedIn &&
+                        now - cached.lastAttemptAt > retryInterval &&
+                        (cached.detail == null || now - cached.detailAt > retryInterval)
                     val needsVerify = !snapshot.signalKnown &&
                         (cached.detail == null || cached.detail?.status != BagStatus.ONGOING)
                     val shouldFetch = inFeed || staleForLogin || needsVerify
@@ -224,6 +225,26 @@ class DouyinWebDataSource(
             }
         }
         result.sortedByDescending { it.onlineCount }
+    }
+
+    /** 强制重新读取指定直播间的福袋明细（忽略缓存间隔），跳过缓存直接请求 lottery_info */
+    override suspend fun refreshRoomDetail(roomId: String): LiveRoom? = withContext(Dispatchers.IO) {
+        val now = clock()
+        val cookie = cookieProvider().trim()
+        val snapshot = synchronized(cacheLock) { cache[roomId]?.snapshot } ?: return@withContext null
+        val bag = runCatching { fetchLotteryBag(snapshot, now, cookie) }.getOrNull()
+            ?: return@withContext null
+        if (!bag.detailAvailable) return@withContext null
+        synchronized(cacheLock) {
+            val entry = cache[roomId] ?: return@withContext null
+            entry.detail = bag
+            entry.detailAt = now
+            entry.lastAttemptAt = now
+            if (!entry.snapshot.signalKnown) {
+                entry.snapshot = entry.snapshot.copy(signalKnown = true)
+            }
+        }
+        buildLiveRoom(snapshot.copy(signalKnown = true), bag)
     }
 
     /** 并行分批拉取 Feed，仅保留带进行中福袋的房间快照 */
@@ -305,23 +326,90 @@ class DouyinWebDataSource(
         )
     }
 
-    /** 拉取单个直播间的福袋明细；未登录或接口未返回明细时返回 null */
+    /**
+     * 拉取单个直播间的福袋明细；未登录或接口未返回明细时返回 null。
+     * 兼容 `data.lottery_info` / `data.lotteries[]` 等多种返回结构，并支持 count_down 倒计时兜底。
+     */
     private fun fetchLotteryBag(snapshot: RoomSnapshot, now: Long, cookie: String): LuckyBag? {
         val referer = "$REFERER_HOME${snapshot.webRid}"
-        val signedUrl = ABogus.signUrl(lotteryUrl(snapshot.roomId), cookie, userAgent)
-        val body = runCatching { getBody(signedUrl, referer, cookie) }.getOrNull() ?: return null
-        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
-        if (root.optInt("status_code", 0) != 0) return null
-        val data = root.optJSONObject("data") ?: return null
-        val info = data.optJSONObject("lottery_info") ?: return null
-        if (info.length() == 0) return null
-        return parseLotteryBag(info, snapshot, now)
+        val msToken = ABogus.extractMsToken(cookie) ?: ABogus.randomMsToken()
+        // 请求 query 中的 msToken 与 Cookie 保持一致，避免被平台判定为无效请求
+        val requestCookie = upsertCookie(cookie, "msToken", msToken)
+        for (queryFrom in intArrayOf(1, 0)) {
+            val signedUrl = ABogus.signUrl(
+                lotteryUrl(snapshot.roomId, queryFrom),
+                requestCookie,
+                userAgent,
+                msTokenOverride = msToken,
+            )
+            val body = runCatching { getBody(signedUrl, referer, requestCookie) }.getOrNull() ?: continue
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
+            if (root.optInt("status_code", 0) != 0) continue
+            val data = root.optJSONObject("data") ?: continue
+            val info = findLotteryInfo(data, now) ?: continue
+            val serverNow = root.optJSONObject("extra")?.optLong("now", 0L)?.takeIf { it > 0 }
+            val bag = parseLotteryBag(info, snapshot, now, serverNow)
+            if (bag != null) return bag
+        }
+        return null
+    }
+
+    private fun upsertCookie(cookie: String, name: String, value: String): String {
+        val pairs = LinkedHashMap<String, String>()
+        DouyinSessionStore.parseCookiePairs(cookie).forEach { (k, v) -> pairs[k] = v }
+        pairs[name] = value
+        return pairs.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    /** 从 lottery_info 响应 data 中提取福袋对象（兼容多种返回结构） */
+    private fun findLotteryInfo(data: JSONObject, now: Long): JSONObject? {
+        val direct = data.optJSONObject("lottery_info")
+        if (direct != null && direct.length() > 0 && hasDrawInfo(direct)) return direct
+
+        for (key in listOf("lottery_info_list", "lotteries", "lottery_list", "lottery_infos")) {
+            val arr = data.optJSONArray(key) ?: continue
+            val candidates = (0 until arr.length())
+                .mapNotNull { arr.optJSONObject(it) }
+                .filter { hasDrawInfo(it) }
+            if (candidates.isNotEmpty()) {
+                return candidates.firstOrNull { it.optLong("draw_time", 0L) * 1000L > now }
+                    ?: candidates.first()
+            }
+        }
+        return findLotteryObjectRecursively(data, now)
+    }
+
+    private fun hasDrawInfo(info: JSONObject): Boolean =
+        info.optLong("draw_time", 0L) > 0 || info.optLong("count_down", 0L) > 0
+
+    private fun findLotteryObjectRecursively(obj: JSONObject, now: Long): JSONObject? {
+        val all = ArrayList<JSONObject>()
+        collectLotteryObjects(obj, all, 0)
+        return all.firstOrNull { it.optLong("draw_time", 0L) * 1000L > now } ?: all.firstOrNull()
+    }
+
+    private fun collectLotteryObjects(obj: JSONObject, out: MutableList<JSONObject>, depth: Int) {
+        if (depth > 8) return
+        if (hasDrawInfo(obj) &&
+            (obj.has("prize_info") || obj.has("lucky_count") || obj.has("candidate_num"))
+        ) {
+            out.add(obj)
+        }
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            when (val value = obj.opt(keys.next())) {
+                is JSONObject -> collectLotteryObjects(value, out, depth + 1)
+                is JSONArray -> for (i in 0 until value.length()) {
+                    value.optJSONObject(i)?.let { collectLotteryObjects(it, out, depth + 1) }
+                }
+            }
+        }
     }
 
     private fun unknownDetailBag(snapshot: RoomSnapshot, now: Long): LuckyBag = LuckyBag(
         id = "dy-${snapshot.roomId}-signal",
         prizeName = if (snapshot.isEcommerce) "超级福袋进行中" else "福袋进行中",
-        prizeDesc = "奖品与倒计时需进入直播间查看",
+        prizeDesc = "福袋内容未读取到，可点击重新读取或进入直播间查看",
         category = PrizeCategory.OTHER,
         totalCount = 0,
         participants = 0,
@@ -386,11 +474,11 @@ class DouyinWebDataSource(
             "&cpu_core_num=8&device_memory=8&platform=PC"
     }
 
-    private fun lotteryUrl(roomId: String): String = "$REFERER_HOME" +
+    private fun lotteryUrl(roomId: String, queryFrom: Int = 1): String = "$REFERER_HOME" +
         "webcast/lottery/melon/lottery_info/?aid=6383&app_name=douyin_web&live_id=1" +
         "&device_platform=web&language=zh-CN&enter_from=web_live&cookie_enabled=true" +
         "&screen_width=2560&screen_height=1440&browser_language=zh-CN&browser_platform=Win32" +
-        "&browser_name=Chrome&browser_version=131.0.0.0&room_id=$roomId&query_from=1"
+        "&browser_name=Chrome&browser_version=131.0.0.0&room_id=$roomId&query_from=$queryFrom"
 
     companion object {
         private const val REFERER_HOME = "https://live.douyin.com/"
@@ -402,7 +490,8 @@ class DouyinWebDataSource(
         /** 发现的房间在内存中保留多久（未再出现在任何发现渠道中时） */
         private const val CACHE_TTL_MS = 15 * 60 * 1000L
         private const val MAX_ROOMS = 80
-        private const val DETAIL_REFRESH_MS = 120 * 1000L
+        private const val DETAIL_REFRESH_MS = 45 * 1000L
+        private const val DETAIL_RETRY_MS = 25 * 1000L
         private const val DRAWN_KEEP_MS = 2 * 60 * 1000L
 
         /** 内容分区页抓取结果缓存时间 */
@@ -626,12 +715,23 @@ class DouyinWebDataSource(
         }
 
         /** 解析 lottery_info 为 LuckyBag（未返回有效明细时返回 null） */
-        internal fun parseLotteryBag(info: JSONObject, snapshot: RoomSnapshot, now: Long): LuckyBag? {
-            val drawSeconds = info.optLong("draw_time", 0L)
-            if (drawSeconds <= 0L) return null
+        internal fun parseLotteryBag(
+            info: JSONObject,
+            snapshot: RoomSnapshot,
+            now: Long,
+            serverNowMillis: Long? = null,
+        ): LuckyBag? {
+            val currentSeconds = info.optLong("current_time", 0L).takeIf { it > 0L }
+                ?: serverNowMillis?.let { it / 1000L }
+                ?: (now / 1000L)
+            val countDown = info.optLong("count_down", 0L)
+            val drawSeconds = info.optLong("draw_time", 0L).takeIf { it > 0L }
+                ?: (currentSeconds + countDown).takeIf { countDown > 0L }
+                ?: return null
             val drawMillis = drawSeconds * 1000L
-            val startSeconds = info.optLong("start_time", 0L)
-            val startMillis = if (startSeconds > 0) startSeconds * 1000L else now
+            val startSeconds = info.optLong("start_time", 0L).takeIf { it > 0L }
+                ?: (drawSeconds - countDown).takeIf { countDown > 0L }
+            val startMillis = if (startSeconds != null && startSeconds > 0) startSeconds * 1000L else now
             val prizeInfo = info.optJSONObject("prize_info")
             val prizeName = prizeInfo?.optString("name")?.trim().orEmpty().ifEmpty { "抖音福袋" }
             val prizeDesc = prizeInfo?.optString("prize_description")?.trim().orEmpty()

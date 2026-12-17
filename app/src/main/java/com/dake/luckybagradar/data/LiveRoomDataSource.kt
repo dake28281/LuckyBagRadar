@@ -13,6 +13,12 @@ interface LiveRoomDataSource {
      * @param keyword 非空时额外按该关键词搜索抖音直播间（登录态下生效），用于切换分类时的定向搜寻
      */
     suspend fun fetchRooms(keyword: String? = null): List<LiveRoom>
+
+    /**
+     * 强制重新读取指定直播间的福袋明细（忽略缓存间隔，用于“重新读取”按钮）。
+     * 读取成功返回更新后的直播间，失败或不支持时返回 null。
+     */
+    suspend fun refreshRoomDetail(roomId: String): LiveRoom? = null
 }
 
 /** 根据福袋信息生成中奖名单（演示数据 / 开奖瞬间使用） */

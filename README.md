@@ -13,9 +13,9 @@
 
 ## 界面截图
 
-| 首页（直播间列表） | 分类筛选 | 超级福袋筛选 | 倒计时筛选（4 分钟内） | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
-| --- | --- | --- | --- | --- | --- |
-| <img src="docs/screenshots/01_home.png" width="180"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="180"/> | <img src="docs/screenshots/05_home_super_filter.png" width="180"/> | <img src="docs/screenshots/09_home_countdown_filter.png" width="180"/> | <img src="docs/screenshots/03_detail_top.png" width="180"/> | <img src="docs/screenshots/04_detail_winners.png" width="180"/> |
+| 首页（筛选折叠） | 筛选展开 | 分类筛选 | 超级福袋筛选 | 倒计时筛选（4 分钟内） | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
+| --- | --- | --- | --- | --- | --- | --- |
+| <img src="docs/screenshots/01_home.png" width="160"/> | <img src="docs/screenshots/10_home_filter_expanded.png" width="160"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="160"/> | <img src="docs/screenshots/05_home_super_filter.png" width="160"/> | <img src="docs/screenshots/09_home_countdown_filter.png" width="160"/> | <img src="docs/screenshots/03_detail_top.png" width="160"/> | <img src="docs/screenshots/04_detail_winners.png" width="160"/> |
 
 真实数据模式（顶部为「实时数据」徽标）：
 
@@ -37,8 +37,10 @@
 | 4. 福袋奖品分类筛选 | `ui/components/Components.kt` 的 `CategoryFilterRow` | 首页按分类过滤直播间，切换分类后（已登录）自动按该分类关键词重新搜索抖音直播间；详情页按分类过滤该直播间的福袋；8 个奖品分类：手机数码 / 美妆护肤 / 美食生鲜 / 服饰鞋包 / 虚拟卡券 / 游戏周边 / 现金红包 / 家居百货 |
 | 4.1 超级福袋搜寻 | `HomeViewModel.selectSuperFilter`、`DouyinWebDataSource.detectSuperBag` | 分类条新增「⚡ 超级福袋」筛选：展示带超级福袋的直播间并显示金色角标；已登录时用“超级福袋”关键词定向搜索；识别依据为接口 super 标记、奖品/标题文本（“超级福袋”）或电商直播间福袋 |
 | 4.2 开奖倒计时筛选 | `ui/components/Components.kt` 的 `CountdownFilterRow`、`HomeViewModel.selectCountdown` | 可按「2 / 4 / 6 / 8 / 10 分钟内」筛选即将开奖的福袋直播间，每秒随倒计时实时更新；与分类、超级福袋筛选可叠加，空结果时可一键清除筛选 |
+| 4.2.1 筛选折叠收起 | `HomeScreen.kt` 的 `FilterToggleBar` | 分类与开奖倒计时筛选默认折叠为一行摘要栏（显示当前筛选与生效数量），点击「展开 / 收起」切换，节省列表空间 |
+| 4.2.2 福袋内容重新读取 | `DouyinWebDataSource.refreshRoomDetail`、`LuckyBagRepository.refreshRoomDetail`、`DetailScreen.kt` | 未读取到福袋明细时，列表卡片提供「重新读取」按钮、详情页提供「重新读取福袋内容」按钮；已登录进入详情页会自动重新读取一次；请求携带与 Cookie 一致的 msToken，兼容 `lottery_info` / `lotteries` 等返回结构并支持 `count_down` 倒计时兜底 |
 | 4.3 浅色 bilibili 风格主题 | `ui/theme/Color.kt`、`ui/theme/Theme.kt` | 浅灰背景 + 纯白圆角卡片 + bilibili 粉（#FB7299）/ 蓝（#00AEEC），状态栏使用深色图标，详情页头部为粉色渐变卡片 |
-| 5. 福袋倒计时 | `OngoingPanel`、`CountdownPill` | 每秒刷新，列表页显示最近一个福袋的倒计时胶囊，详情页大号等宽数字；≤60 秒变红提醒；归零后自动切换为「已开奖」 |
+| 5. 福袋倒计时 | `OngoingPanel`、`CountdownPill` | 每秒刷新，列表卡片直接展示最近一个福袋的倒计时胶囊（读取到明细后自动显示），详情页大号等宽数字；≤60 秒变红提醒；归零后自动切换为「已开奖」 |
 | 7. 福袋当前参与人数 | `OngoingPanel` / `DrawnPanel` | 每秒模拟增长（演示数据），同时展示中奖率与抽取人数 |
 | 8. 福袋中奖名单 | `WinnersSection` | 已开奖福袋展示中奖用户（脱敏昵称 + 头像 + 奖品）；进行中的福袋显示「开奖后公布」及抽取规则 |
 | 9. 福袋当前参与人数 | 同第 7 条 | 详情页进行中/已开奖卡片均展示参与人数 |
@@ -145,7 +147,8 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 
 `ScreenshotTest` 使用 Robolectric（`@GraphicsMode(NATIVE)`）在 JVM 上真实渲染 Compose 界面并导出 PNG，不需要模拟器或真机：
 
-- `homeScreen`：首页列表
+- `homeScreen`：首页列表（筛选默认折叠）
+- `homeFilterPanelExpanded`：点击筛选栏展开分类与倒计时筛选
 - `homeFilteredByBeautyCategory`：点击「美妆护肤」分类后的筛选结果
 - `homeFilteredBySuperBag`：点击「⚡ 超级福袋」后的筛选结果（含金色角标）
 - `homeFilteredByCountdown`：点击「4分钟内」开奖倒计时筛选后的结果
