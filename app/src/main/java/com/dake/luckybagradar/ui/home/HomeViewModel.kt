@@ -217,7 +217,7 @@ class HomeViewModel(
         viewModelScope.launch {
             val ok = runCatching { repository.refreshRoomDetail(roomId) }.getOrDefault(false)
             retryingRoomIds.value = retryingRoomIds.value - roomId
-            val notice = if (ok) "已读取到福袋明细，倒计时已更新" else "仍未读取到福袋内容，请确认已登录抖音后重试"
+            val notice = if (ok) "已重新读取福袋内容，列表已更新" else "仍未读取到福袋内容，请确认网络或登录态后重试"
             retryNotice.value = notice
             launch {
                 delay(3500)

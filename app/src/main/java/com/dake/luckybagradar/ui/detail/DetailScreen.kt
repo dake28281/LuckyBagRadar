@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dake.luckybagradar.LuckyBagApp
 import com.dake.luckybagradar.data.BagStatus
+import com.dake.luckybagradar.data.ChatEvidence
 import com.dake.luckybagradar.data.DouyinSessionStore
 import com.dake.luckybagradar.data.LiveRoom
 import com.dake.luckybagradar.data.LuckyBag
@@ -70,6 +71,7 @@ import com.dake.luckybagradar.data.PrizeCategory
 import com.dake.luckybagradar.data.Winner
 import com.dake.luckybagradar.ui.components.AnchorAvatar
 import com.dake.luckybagradar.ui.components.CategoryFilterRow
+import com.dake.luckybagradar.ui.components.ChatEvidencePanel
 import com.dake.luckybagradar.ui.components.DemoBadge
 import com.dake.luckybagradar.ui.components.GradientButton
 import com.dake.luckybagradar.ui.components.MiniAvatar
@@ -141,9 +143,9 @@ fun DetailScreen(
             retryingDetail = false
             showMessage(
                 when {
-                    ok -> "已读取到福袋明细"
+                    ok -> "已重新读取福袋内容"
                     isLoggedIn -> "仍未读取到福袋内容，请稍后重试"
-                    else -> "请先登录抖音后再重新读取"
+                    else -> "仍未读取到福袋内容，可登录抖音或进入直播间查看"
                 }
             )
         }
@@ -632,6 +634,7 @@ private fun BagCard(
         Spacer(Modifier.height(12.dp))
         if (!bag.detailAvailable) {
             UnknownDetailPanel(
+                chatEvidence = bag.chatEvidence,
                 isLoggedIn = isLoggedIn,
                 retrying = retryingDetail,
                 onLogin = onLogin,
@@ -642,6 +645,17 @@ private fun BagCard(
                 OngoingPanel(bag = bag, remaining = remaining)
             } else {
                 DrawnPanel(bag = bag)
+            }
+            if (bag.chatEvidence.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                ChatEvidencePanel(
+                    evidence = bag.chatEvidence,
+                    title = if (bag.chatEvidence.any { it.isCondition }) {
+                        "福袋内容依据 · 直播间弹幕"
+                    } else {
+                        "直播间近期弹幕"
+                    },
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -663,9 +677,10 @@ private fun BagCard(
     }
 }
 
-/** 真实福袋信号在网页端未返回明细时的说明面板（不展示伪造数字，提供重新读取） */
+/** 真实福袋信号在网页端未返回明细时的说明面板（不展示伪造数字，提供弹幕依据与重新读取） */
 @Composable
 private fun UnknownDetailPanel(
+    chatEvidence: List<ChatEvidence>,
     isLoggedIn: Boolean,
     retrying: Boolean,
     onLogin: () -> Unit,
@@ -689,7 +704,9 @@ private fun UnknownDetailPanel(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (isLoggedIn) {
+                text = if (chatEvidence.isNotEmpty()) {
+                    "福袋明细未读取到，已从直播间弹幕读取到福袋参与条件/内容作为依据；可点击下方「重新读取福袋内容」再次尝试读取奖品、倒计时与参与人数。"
+                } else if (isLoggedIn) {
                     "福袋内容未读取到：抖音网页端暂未返回奖品、倒计时与参与人数（可能受平台风控或数据延迟），可点击下方「重新读取福袋内容」再次尝试，或进入直播间查看。"
                 } else {
                     "福袋内容未读取到：该直播间正在发放福袋，登录抖音后可重新读取奖品、倒计时与参与人数。"
@@ -697,6 +714,17 @@ private fun UnknownDetailPanel(
                 fontSize = 12.sp,
                 color = TextSecondary,
                 lineHeight = 18.sp,
+            )
+        }
+        if (chatEvidence.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            ChatEvidencePanel(
+                evidence = chatEvidence,
+                title = if (chatEvidence.any { it.isCondition }) {
+                    "福袋内容依据 · 直播间弹幕"
+                } else {
+                    "直播间近期弹幕"
+                },
             )
         }
         Spacer(Modifier.height(10.dp))

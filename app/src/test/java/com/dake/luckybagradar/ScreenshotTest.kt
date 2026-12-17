@@ -147,6 +147,19 @@ class ScreenshotTest {
     }
 
     @Test
+    fun detailScreenWithChatEvidence() {
+        composeRule.setContent {
+            LuckyBagTheme { DetailScreen(roomId = "room-11", onBack = {}, onOpenLogin = {}) }
+        }
+        waitForText("进入直播间观看")
+        composeRule.onNode(
+            hasScrollAction() and hasAnyDescendant(hasText("全部福袋", substring = true))
+        ).performScrollToIndex(4)
+        pump(6)
+        save("11_detail_chat_evidence")
+    }
+
+    @Test
     fun detailScreen() {
         composeRule.setContent {
             LuckyBagTheme { DetailScreen(roomId = "room-04", onBack = {}, onOpenLogin = {}) }

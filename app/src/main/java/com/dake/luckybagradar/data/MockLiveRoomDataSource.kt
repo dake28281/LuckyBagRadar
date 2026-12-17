@@ -70,6 +70,26 @@ private fun buildBag(id: String, spec: BagSpec, now: Long): LuckyBag {
         condition = spec.cond,
         status = if (ongoing) BagStatus.ONGOING else BagStatus.DRAWN,
         isSuper = spec.isSuper,
+        // 演示数据：展示“福袋内容依据来自直播间弹幕”的效果
+        chatEvidence = when {
+            spec.cond == JoinCondition.COMMENT -> listOf(
+                ChatEvidence(
+                    nickname = "主播",
+                    content = "发送弹幕「福袋」参与抽奖",
+                    isCondition = true,
+                    condition = JoinCondition.COMMENT,
+                ),
+            )
+            spec.isSuper && spec.cond == JoinCondition.FOLLOW_AND_FANS -> listOf(
+                ChatEvidence(
+                    nickname = "主播",
+                    content = "关注并加入粉丝团，发送弹幕「福袋」参与抽奖",
+                    isCondition = true,
+                    condition = JoinCondition.FOLLOW_AND_FANS,
+                ),
+            )
+            else -> emptyList()
+        },
     )
     return if (ongoing) base else base.copy(winners = WinnerFactory.pick(base))
 }
