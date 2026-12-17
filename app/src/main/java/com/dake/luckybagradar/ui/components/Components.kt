@@ -46,6 +46,10 @@ import com.dake.luckybagradar.ui.theme.AvatarPalettes
 import com.dake.luckybagradar.ui.theme.DouyinCyan
 import com.dake.luckybagradar.ui.theme.DouyinRed
 import com.dake.luckybagradar.ui.theme.DouyinRedSoft
+import com.dake.luckybagradar.ui.theme.GoldenEnd
+import com.dake.luckybagradar.ui.theme.GoldenStart
+import com.dake.luckybagradar.ui.theme.LiveRed
+import com.dake.luckybagradar.ui.theme.OnGold
 import com.dake.luckybagradar.ui.theme.Outline
 import com.dake.luckybagradar.ui.theme.SurfaceVariant
 import com.dake.luckybagradar.ui.theme.TextPrimary
@@ -95,7 +99,7 @@ fun AnchorAvatar(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .clip(RoundedCornerShape(50))
-                    .background(DouyinRed)
+                    .background(LiveRed)
                     .padding(horizontal = 5.dp, vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -166,13 +170,9 @@ fun CategoryChip(
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(50)
-    val bg = if (selected) accent else SurfaceVariant
-    val border = if (selected) accent else Color.Transparent
-    val textColor = if (selected) {
-        if (accent.luminanceCompat() > 0.55f) Color(0xFF1A1408) else Color.White
-    } else {
-        TextSecondary
-    }
+    val bg = if (selected) DouyinRed else SurfaceVariant
+    val border = if (selected) DouyinRed else Color.Transparent
+    val textColor = if (selected) OnGold else TextSecondary
     Row(
         modifier = modifier
             .clip(shape)
@@ -335,7 +335,7 @@ private fun CountdownChip(
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else TextSecondary,
+            color = if (selected) OnGold else TextSecondary,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
@@ -380,7 +380,7 @@ fun GradientButton(
         modifier = modifier
             .height(height)
             .clip(shape)
-            .background(Brush.horizontalGradient(listOf(DouyinRed, DouyinRedSoft)))
+            .background(Brush.horizontalGradient(listOf(GoldenStart, GoldenEnd)))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -389,12 +389,12 @@ fun GradientButton(
             modifier = Modifier.padding(horizontal = 18.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(icon, contentDescription = null, tint = OnGold, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
             }
             Text(
                 text = text,
-                color = Color.White,
+                color = OnGold,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.2.sp,

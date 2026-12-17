@@ -36,7 +36,17 @@ class LuckyBagRepository(
     private val _isDemoData = MutableStateFlow(true)
     val isDemoData: StateFlow<Boolean> = _isDemoData.asStateFlow()
 
+    /** 是否正在执行关键词搜索（用于界面展示“搜索中”反馈） */
+    private val _isSearching = MutableStateFlow(false)
+    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
+    /** 是否已完成至少一次加载（区分“首次加载中”与“加载完成但结果为空”） */
+    private val _hasLoaded = MutableStateFlow(false)
+    val hasLoaded: StateFlow<Boolean> = _hasLoaded.asStateFlow()
+
     private val refreshMutex = Mutex()
+    /** 搜索与普通刷新互不阻塞：搜索有自己的互斥锁，避免排队等长轮询而“无反应” */
+    private val searchMutex = Mutex()
     private var tickerJob: Job? = null
     private var pollJob: Job? = null
     private var hasLoadedRemote = false
@@ -64,7 +74,8 @@ class LuckyBagRepository(
             pollJob = scope.launch {
                 while (currentCoroutineContext().isActive) {
                     delay(POLL_MS)
-                    refresh()
+                    val searchKw = activeSearchKeyword
+                    if (searchKw != null) search(searchKw, silent = true) else refresh()
                 }
             }
         }
@@ -80,91 +91,118 @@ class LuckyBagRepository(
 
     /**
      * 刷新直播间数据。
-     * 若当前处于搜索模式（[search] 已设置关键词），则刷新搜索结果；
+     * 若当前处于搜索模式（[search] 已设置关键词），则静默重跑当前关键词搜索；
      * 否则按常规发现流程拉取，并在 [keyword] 非空时附带定向搜索（切换分类/超级福袋）。
      */
     suspend fun refresh(keyword: String? = null) {
+        val searchKw = activeSearchKeyword
+        if (searchKw != null) {
+            search(searchKw, silent = true)
+            return
+        }
         if (!refreshMutex.tryLock()) return
         try {
-            doRefresh(keyword)
+            _isRefreshing.value = true
+            try {
+                doRefresh(keyword)
+            } finally {
+                _isRefreshing.value = false
+            }
         } finally {
             refreshMutex.unlock()
         }
     }
 
     /**
-     * 按关键词搜索正在发福袋的直播间（如“鼠标”），进入搜索模式：
+     * 按关键词搜索正在发福袋的直播间（如“三角洲”“鼠标”），进入搜索模式：
      * 列表只展示该关键词的结果，后台轮询与手动刷新都会保持该关键词。
+     * 搜索立即清空旧列表并展示搜索中状态，不等待正在进行的普通刷新。
+     * @param silent 轮询/刷新时静默更新，不清空当前结果、不闪加载态
      */
-    suspend fun search(keyword: String) {
+    suspend fun search(keyword: String, silent: Boolean = false) {
         val query = keyword.trim()
         if (query.isEmpty()) {
             clearSearch()
             return
         }
+        val kwChanged = activeSearchKeyword != query
         activeSearchKeyword = query
-        refreshMutex.withLock { doRefresh(null) }
-    }
-
-    /** 退出搜索模式并恢复正常福袋发现列表 */
-    suspend fun clearSearch() {
-        activeSearchKeyword = null
-        lastAppliedSearch = null
-        refreshMutex.withLock { doRefresh(null) }
-    }
-
-    private suspend fun doRefresh(keyword: String?) {
-        _isRefreshing.value = true
+        if (kwChanged) lastAppliedSearch = null
+        _isSearching.value = true
+        if (!silent) _rooms.value = emptyList()
         try {
-            val searchKw = activeSearchKeyword
-            if (searchKw != null) {
-                val result = runCatching { remoteSource.searchRooms(searchKw) }
+            searchMutex.withLock {
+                if (activeSearchKeyword != query) return
+                val result = runCatching { remoteSource.searchRooms(query) }
                 val remote = result.getOrNull()
-                if (activeSearchKeyword != searchKw) return
+                if (activeSearchKeyword != query) return
                 when {
                     remote != null -> {
                         hasLoadedRemote = !remoteIsDemo
                         _isDemoData.value = remoteIsDemo
                         _rooms.value = remote
-                        lastAppliedSearch = searchKw
-                    }
-
-                    !remoteIsDemo && hasLoadedRemote &&
-                        lastAppliedSearch == searchKw && _rooms.value.isNotEmpty() -> {
-                        // 同关键词的偶发失败：保留上一次搜索结果，避免列表闪空
+                        lastAppliedSearch = query
                     }
 
                     remoteIsDemo -> {
                         _isDemoData.value = true
-                        _rooms.value = fallbackSource.searchRooms(searchKw)
-                        lastAppliedSearch = searchKw
+                        _rooms.value = fallbackSource.searchRooms(query)
+                        lastAppliedSearch = query
+                    }
+
+                    lastAppliedSearch == query && _rooms.value.isNotEmpty() -> {
+                        // 同关键词的偶发失败：保留上一次搜索结果，避免列表闪空
                     }
 
                     else -> {
                         // 真实数据搜索失败且无可用缓存：展示空结果（界面给出空状态提示），不混入旧列表
                         _isDemoData.value = false
                         _rooms.value = emptyList()
-                        lastAppliedSearch = searchKw
+                        lastAppliedSearch = query
                     }
                 }
-                return
-            }
-            lastAppliedSearch = null
-            val remote = runCatching { remoteSource.fetchRooms(keyword) }.getOrNull()
-            if (!remote.isNullOrEmpty()) {
-                hasLoadedRemote = !remoteIsDemo
-                _isDemoData.value = remoteIsDemo
-                _rooms.value = remote
-            } else if (!remoteIsDemo && hasLoadedRemote && _rooms.value.isNotEmpty()) {
-                // 真实数据源偶发失败（限流/网络抖动）：保留上一次真实结果，不切回演示数据
-            } else {
-                // 首次加载失败：回退到演示数据，保证界面始终可用
-                _isDemoData.value = true
-                _rooms.value = fallbackSource.fetchRooms(keyword)
+                _hasLoaded.value = true
             }
         } finally {
-            _isRefreshing.value = false
+            if (activeSearchKeyword == query) _isSearching.value = false
         }
+    }
+
+    /** 退出搜索模式并恢复正常福袋发现列表 */
+    suspend fun clearSearch() {
+        activeSearchKeyword = null
+        lastAppliedSearch = null
+        _isSearching.value = false
+        if (!refreshMutex.tryLock()) return
+        try {
+            _isRefreshing.value = true
+            try {
+                doRefresh(null)
+            } finally {
+                _isRefreshing.value = false
+            }
+        } finally {
+            refreshMutex.unlock()
+        }
+    }
+
+    /** 常规发现刷新（调用方需持有 refreshMutex） */
+    private suspend fun doRefresh(keyword: String?) {
+        val remote = runCatching { remoteSource.fetchRooms(keyword) }.getOrNull()
+        // 请求期间已切入搜索模式：丢弃普通列表结果，避免覆盖搜索结果
+        if (activeSearchKeyword != null) return
+        if (!remote.isNullOrEmpty()) {
+            hasLoadedRemote = !remoteIsDemo
+            _isDemoData.value = remoteIsDemo
+            _rooms.value = remote
+        } else if (!remoteIsDemo && hasLoadedRemote && _rooms.value.isNotEmpty()) {
+            // 真实数据源偶发失败（限流/网络抖动）：保留上一次真实结果，不切回演示数据
+        } else {
+            // 首次加载失败：回退到演示数据，保证界面始终可用
+            _isDemoData.value = true
+            _rooms.value = fallbackSource.fetchRooms(keyword)
+        }
+        _hasLoaded.value = true
     }
 
     /**

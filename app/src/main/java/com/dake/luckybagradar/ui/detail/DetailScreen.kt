@@ -184,7 +184,7 @@ fun DetailScreen(
             SnackbarHost(snackbarHostState) { data ->
                 Snackbar(
                     snackbarData = data,
-                    containerColor = Color(0xFF2B2D33),
+                    containerColor = Color(0xFF2B2733),
                     contentColor = Color.White,
                     shape = RoundedCornerShape(12.dp),
                 )
@@ -294,16 +294,15 @@ fun DetailScreen(
 
 @Composable
 private fun DetailTopBar(isDemoData: Boolean, onBack: () -> Unit) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Surface)
+            .background(Bg)
             .statusBarsPadding()
             .height(52.dp)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 6.dp),
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
             Icon(
                 Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "返回",
@@ -313,14 +312,18 @@ private fun DetailTopBar(isDemoData: Boolean, onBack: () -> Unit) {
         Text(
             text = "直播间详情",
             fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             color = TextPrimary,
+            modifier = Modifier.align(Alignment.Center),
         )
-        Spacer(Modifier.weight(1f))
         if (isDemoData) {
-            DemoBadge(modifier = Modifier.padding(end = 12.dp))
+            DemoBadge(modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp))
         } else {
-            RealBadge(modifier = Modifier.padding(end = 12.dp))
+            RealBadge(modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp))
         }
     }
 }
@@ -338,8 +341,8 @@ private fun RoomHeader(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0xFFFFEEF3), Surface)))
-            .border(1.dp, Color(0xFFF6DCE4), shape)
+            .background(Brush.verticalGradient(listOf(Color(0xFFFCF2D9), Surface)))
+            .border(1.dp, Color(0xFFF3E4C0), shape)
             .padding(16.dp),
     ) {
         // 头像 + 昵称 + 分区
@@ -409,7 +412,7 @@ private fun RoomHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFFF6F7F8))
+                .background(SurfaceVariant)
                 .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -573,13 +576,13 @@ private fun BagCard(
     val accent = Color(bag.category.accent)
     val ongoing = bag.status == BagStatus.ONGOING
     val remaining = bag.endTimeMillis - now
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(Surface)
-            .border(1.dp, if (ongoing) accent.copy(alpha = 0.34f) else Outline, shape)
+            .border(1.dp, if (ongoing) accent.copy(alpha = 0.28f) else OutlineLight, shape)
             .padding(14.dp),
     ) {
         // 头部：奖品 + 状态
@@ -719,7 +722,7 @@ private fun UnknownDetailPanel(
                     text = formatCountdown(remainingMillis),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (remainingMillis <= 60_000) DouyinRed else DouyinRed,
+                    color = if (remainingMillis <= 60_000) DouyinRed else Amber,
                 )
             }
         }
@@ -747,7 +750,7 @@ private fun RetryDetailButton(retrying: Boolean, onClick: () -> Unit) {
             .height(38.dp)
             .clip(shape)
             .background(Surface)
-            .border(1.dp, DouyinRed.copy(alpha = 0.4f), shape)
+            .border(1.dp, DouyinRed.copy(alpha = 0.6f), shape)
             .clickable(enabled = !retrying, onClick = onClick),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -759,24 +762,24 @@ private fun RetryDetailButton(retrying: Boolean, onClick: () -> Unit) {
                 strokeWidth = 2.dp,
             )
             Spacer(Modifier.width(6.dp))
-            Text("正在重新读取…", fontSize = 13.sp, color = DouyinRed, fontWeight = FontWeight.Bold)
+            Text("正在重新读取…", fontSize = 13.sp, color = Amber, fontWeight = FontWeight.Bold)
         } else {
             Icon(
                 Icons.Rounded.Refresh,
                 contentDescription = null,
-                tint = DouyinRed,
+                tint = Amber,
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Text("重新读取福袋内容", fontSize = 13.sp, color = DouyinRed, fontWeight = FontWeight.Bold)
+            Text("重新读取福袋内容", fontSize = 13.sp, color = Amber, fontWeight = FontWeight.Bold)
         }
     }
 }
 
 @Composable
 private fun StatusBadge(ongoing: Boolean) {
-    val bg = if (ongoing) DouyinRed.copy(alpha = 0.16f) else SurfaceVariant
-    val fg = if (ongoing) DouyinRed else TextSecondary
+    val bg = if (ongoing) Color(0xFFFBF0D2) else SurfaceVariant
+    val fg = if (ongoing) Amber else TextSecondary
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
@@ -808,7 +811,7 @@ private fun OngoingPanel(bag: LuckyBag, remaining: Long) {
     val countdownColor = when {
         remaining <= 0 -> TextSecondary
         remaining <= 60_000 -> DouyinRed
-        else -> AmberSoft
+        else -> Amber
     }
     Column(
         modifier = Modifier

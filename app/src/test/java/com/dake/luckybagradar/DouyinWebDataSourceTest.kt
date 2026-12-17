@@ -216,6 +216,54 @@ class DouyinWebDataSourceTest {
     }
 
     @Test
+    fun parsePartitionSearch_returnsMatchingPartitions() {
+        val json = """
+            {"status_code":0,"data":{"SearchResult":[
+              {"partition":{"id_str":"1011032","type":1,"title":"三角洲行动"}},
+              {"partition":{"id_str":"1010045","type":"1","title":"王者荣耀"}},
+              {"partition":{"id_str":"1010045","type":1,"title":"重复分区"}},
+              {"partition":{}}
+            ]}}
+        """.trimIndent()
+        val hits = DouyinWebDataSource.parsePartitionSearch(json)
+        assertEquals(2, hits.size)
+        assertEquals("1011032", hits[0].id)
+        assertEquals("1", hits[0].type)
+        assertEquals("三角洲行动", hits[0].title)
+        assertEquals("1010045", hits[1].id)
+        assertEquals("王者荣耀", hits[1].title)
+    }
+
+    @Test
+    fun parsePartitionSearch_returnsEmptyForNoResult() {
+        val json = """{"status_code":0,"data":{"SearchResult":[]}}"""
+        assertTrue(DouyinWebDataSource.parsePartitionSearch(json).isEmpty())
+        assertTrue(DouyinWebDataSource.parsePartitionSearch("""{"status_code":2483,"status_msg":"请先登录"}""").isEmpty())
+    }
+
+    @Test
+    fun parseSearchRooms_parsesRawdataStringWithTruncationMarker() {
+        val raw = """{"id_str":"7720195536833268521","title":"三角洲行动 福袋","user_count":1024,""" +
+            """"status":2,"owner":{"nickname":"测试主播","web_rid":"335610475439","display_id":"test","follower_count":1200}}"""
+        val json = org.json.JSONObject().apply {
+            put("status_code", 0)
+            put("data", org.json.JSONArray().put(
+                org.json.JSONObject().apply {
+                    put("type", 1)
+                    put("lives", org.json.JSONObject().put("rawdata", "$raw..."))
+                }
+            ))
+        }.toString()
+        val rooms = DouyinWebDataSource.parseSearchRooms(json, 1_000L)
+        assertEquals(1, rooms.size)
+        assertEquals("7720195536833268521", rooms[0].roomId)
+        assertEquals("335610475439", rooms[0].webRid)
+        assertEquals("三角洲行动 福袋", rooms[0].title)
+        assertEquals("测试主播", rooms[0].anchorName)
+        assertTrue(!rooms[0].signalKnown)
+    }
+
+    @Test
     fun parseSearchRooms_returnsEmptyWhenNotLoggedIn() {
         val json = """{"status_code": 2483, "status_msg": "请先登录，再继续搜索吧"}"""
         assertTrue(DouyinWebDataSource.parseSearchRooms(json, 1_000L).isEmpty())

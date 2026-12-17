@@ -61,6 +61,7 @@ import com.dake.luckybagradar.data.DouyinSessionStore
 import com.dake.luckybagradar.data.DouyinWebDataSource
 import com.dake.luckybagradar.ui.theme.Bg
 import com.dake.luckybagradar.ui.theme.DouyinCyan
+import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.DouyinRed
 import com.dake.luckybagradar.ui.theme.Green
 import com.dake.luckybagradar.ui.theme.Outline
@@ -225,7 +226,7 @@ fun LoginScreen(
                         maxLines = 8,
                         placeholder = { Text("sessionid=...; ttwid=...; msToken=...", fontSize = 12.sp) },
                         isError = pasteError != null,
-                        supportingText = pasteError?.let { err -> { Text(err, color = DouyinRed) } },
+                        supportingText = pasteError?.let { err -> { Text(err, color = Color(0xFFD9534F)) } },
                     )
                 }
             },
@@ -240,7 +241,7 @@ fun LoginScreen(
                         acceptCookie(normalized, "paste")
                     }
                 }) {
-                    Text("保存", color = DouyinRed, fontWeight = FontWeight.Bold)
+                    Text("保存", color = Amber, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -254,34 +255,40 @@ fun LoginScreen(
 
 @Composable
 private fun LoginTopBar(onBack: () -> Unit, onPaste: () -> Unit) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Surface)
+            .background(Bg)
             .statusBarsPadding()
             .height(52.dp)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 6.dp),
     ) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = TextPrimary)
+        IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+            Icon(
+                Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "返回",
+                tint = TextPrimary,
+            )
         }
         Text(
             text = "登录抖音",
             fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             color = TextPrimary,
+            modifier = Modifier.align(Alignment.Center),
         )
-        Spacer(Modifier.weight(1f))
-        TextButton(onClick = onPaste) {
+        TextButton(
+            onClick = onPaste,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        ) {
             Icon(
                 Icons.Rounded.ContentPaste,
                 contentDescription = null,
-                tint = TextSecondary,
+                tint = Amber,
                 modifier = Modifier.size(15.dp),
             )
             Spacer(Modifier.width(4.dp))
-            Text("粘贴 Cookie", fontSize = 12.sp, color = TextSecondary)
+            Text("粘贴 Cookie", fontSize = 12.sp, color = Amber, fontWeight = FontWeight.SemiBold)
         }
     }
 }

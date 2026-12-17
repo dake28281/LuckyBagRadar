@@ -38,6 +38,8 @@ data class HomeUiState(
     val superOnly: Boolean = false,
     /** 当前生效的搜索关键词（空表示未搜索） */
     val searchQuery: String = "",
+    /** 是否正在执行关键词搜索 */
+    val isSearching: Boolean = false,
     /** 开奖倒计时筛选（分钟内），null 表示不限 */
     val countdownMinutes: Int? = null,
     val ongoingBagCount: Int = 0,
@@ -65,6 +67,13 @@ private data class HomeFilter(
     val cookie: String,
 )
 
+private data class RepoFlags(
+    val refreshing: Boolean,
+    val demo: Boolean,
+    val searching: Boolean,
+    val loaded: Boolean,
+)
+
 private data class RetryFilterState(
     val filter: HomeFilter,
     val now: Long,
@@ -82,6 +91,14 @@ class HomeViewModel(
     private val superOnly = MutableStateFlow(false)
     private val countdownMinutes = MutableStateFlow<Int?>(null)
     private val searchQuery = MutableStateFlow("")
+    private val repoFlags = combine(
+        repository.isRefreshing,
+        repository.isDemoData,
+        repository.isSearching,
+        repository.hasLoaded,
+    ) { refreshing, demo, searching, loaded ->
+        RepoFlags(refreshing, demo, searching, loaded)
+    }
     private val sort = MutableStateFlow(RoomSort.SOONEST)
     private val retryingRoomIds = MutableStateFlow<Set<String>>(emptySet())
     private val retryNotice = MutableStateFlow<String?>(null)
@@ -100,18 +117,20 @@ class HomeViewModel(
 
     val uiState: StateFlow<HomeUiState> = combine(
         repository.rooms,
-        repository.isRefreshing,
-        repository.isDemoData,
+        repoFlags,
         combine(filters, nowTick, retryingRoomIds, retryNotice, searchQuery) { filter, now, retrying, notice, query ->
             RetryFilterState(filter, now, retrying, notice, query)
         },
-    ) { rooms, refreshing, demo, combined ->
+    ) { rooms, flags, combined ->
         val filter = combined.filter
         val now = combined.now
         val retrying = combined.retrying
         val category = filter.category
         val superMode = filter.superOnly
         val query = combined.searchQuery
+        val refreshing = flags.refreshing
+        val demo = flags.demo
+        val searching = flags.searching
         val limitMillis = filter.countdownMinutes?.let { it * 60_000L }
 
         fun scopeMatches(bag: LuckyBag): Boolean = when {
@@ -144,11 +163,12 @@ class HomeViewModel(
         }
         val loggedIn = DouyinSessionStore.isLoggedInCookie(filter.cookie)
         HomeUiState(
-            loading = rooms.isEmpty(),
+            loading = !flags.loaded,
             rooms = visible,
             selectedCategory = category,
             superOnly = superMode,
             searchQuery = query,
+            isSearching = searching,
             countdownMinutes = filter.countdownMinutes,
             ongoingBagCount = ongoingBags,
             sort = filter.sort,
@@ -156,8 +176,8 @@ class HomeViewModel(
             isDemoData = demo,
             isLoggedIn = loggedIn,
             searchHint = when {
-                !demo && !loggedIn && query.isNotBlank() ->
-                    "未登录仅在本轮已发现的直播间中匹配「$query」，登录后可搜索抖音全站相关直播间"
+                !demo && !loggedIn && query.isNotBlank() && visible.isEmpty() && !searching ->
+                    "未登录时仅能搜索直播分区与已发现房间，登录后可搜索抖音全站「$query」直播间"
 
                 !demo && !loggedIn && (category != null || superMode) ->
                     "登录后可实时搜索抖音「${if (superMode) "超级福袋" else category?.label.orEmpty()}」直播间，当前仅筛选已发现结果"

@@ -118,6 +118,7 @@ class DouyinWebDataSource(
         now: Long,
         cookie: String,
         loggedIn: Boolean,
+        onlyDiscovered: Boolean = false,
     ): List<LiveRoom> {
         // 登录态变化（登录/退出）时清空明细缓存，强制重新拉取
         synchronized(cacheLock) {
@@ -179,7 +180,12 @@ class DouyinWebDataSource(
                     ?: break
                 cache.remove(oldest.snapshot.roomId)
             }
-            cache.values.map { it.copy() }
+            if (onlyDiscovered) {
+                // 搜索只返回与关键词相关的本轮候选，不混入通用发现缓存
+                discovered.keys.mapNotNull { cache[it]?.copy() }
+            } else {
+                cache.values.map { it.copy() }
+            }
         }
 
         // 每轮最多对限定数量的房间发起明细请求；缺明细的房间优先
@@ -277,10 +283,12 @@ class DouyinWebDataSource(
     }
 
     /**
-     * 按关键词搜索正在发福袋的直播间（如“鼠标”）。
-     * - 登录态：调用抖音直播搜索接口（带 a_bogus 签名），返回结果中无福袋信号的房间用 lottery_info 复核，
-     *   最终只保留确认正在进行福袋抽奖且与关键词相关的直播间；
-     * - 未登录 / 搜索接口无结果：在已发现的房间中按标题、主播、奖品等字段做本地匹配。
+     * 按关键词搜索正在发福袋的直播间（如“三角洲”“鼠标”）。
+     * 1. 匿名可用的分区搜索：先用 `/webcast/web/partition/search/` 找到名称匹配的直播分区
+     *    （如“三角洲”→ 三角洲行动），再拉取分区房间，只保留接口标记“正在福袋”的房间；
+     * 2. 本地已发现/已缓存房间按标题、主播、奖品等字段匹配；
+     * 3. 登录态下额外调用抖音直播搜索接口补充候选，无福袋信号的房间用 lottery_info 复核。
+     * 最终只返回与关键词相关、且确认仍有进行中福袋的直播间。
      */
     override suspend fun searchRooms(keyword: String): List<LiveRoom> = withContext(Dispatchers.IO) {
         val kw = keyword.trim()
@@ -290,7 +298,7 @@ class DouyinWebDataSource(
         val loggedIn = DouyinSessionStore.isLoggedInCookie(cookie)
 
         val discovered = LinkedHashMap<String, RoomSnapshot>()
-        // 本地已发现的房间按关键词匹配（标题 / 主播 / 奖品等），未登录时也能搜到当前已发现的相关福袋
+        // 本地已发现的房间按关键词匹配（标题 / 主播 / 奖品等）
         val localMatches = synchronized(cacheLock) {
             cache.values.filter { entry ->
                 val detail = entry.detail
@@ -305,14 +313,82 @@ class DouyinWebDataSource(
         }
         localMatches.forEach { discovered[it.snapshot.roomId] = it.snapshot }
 
-        if (loggedIn) {
+        // 分区搜索（匿名可用）：搜索词命中直播分区后，拉取分区内正在福袋的直播间
+        val partitionRooms = runCatching { searchPartitionRooms(kw, now, cookie) }.getOrDefault(emptyList())
+        partitionRooms.forEach { snapshot -> discovered.putIfAbsent(snapshot.roomId, snapshot) }
+
+        // 登录态补充：分区搜索没有命中时（如搜索奖品“鼠标”），再调用抖音直播搜索接口，
+        // 结果中无福袋信号的候选房间后续由 lottery_info 复核是否正在福袋
+        if (loggedIn && partitionRooms.isEmpty()) {
             val searched = runCatching { searchSnapshots(kw, now, cookie) }.getOrDefault(emptyList())
-            searched.forEach { snapshot -> discovered.putIfAbsent(snapshot.roomId, snapshot) }
+            searched.take(MAX_SEARCH_CANDIDATES).forEach { snapshot ->
+                discovered.putIfAbsent(snapshot.roomId, snapshot)
+            }
         }
         if (discovered.isEmpty()) return@withContext emptyList()
         // 只保留确认仍在进行中的福袋直播间（已开奖的房间不进入搜索结果）
-        buildRooms(discovered, now, cookie, loggedIn)
+        buildRooms(discovered, now, cookie, loggedIn, onlyDiscovered = true)
             .filter { room -> room.luckyBags.any { it.status == BagStatus.ONGOING } }
+    }
+
+    /** 分区搜索 → 拉取名称匹配分区内正在福袋的直播间（最多取前几个分区） */
+    private suspend fun searchPartitionRooms(
+        keyword: String,
+        now: Long,
+        cookie: String,
+    ): List<RoomSnapshot> {
+        val hits = fetchPartitionSearch(keyword, cookie)
+        if (hits.isEmpty()) return emptyList()
+        val merged = LinkedHashMap<String, RoomSnapshot>()
+        coroutineScope {
+            hits.take(MAX_SEARCH_PARTITIONS).map { hit ->
+                async {
+                    runCatching { fetchPartitionRooms(hit, keyword, cookie) }.getOrDefault(emptyList())
+                }
+            }.awaitAll().forEach { rooms ->
+                rooms.forEach { snapshot -> merged.putIfAbsent(snapshot.roomId, snapshot) }
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private suspend fun fetchPartitionSearch(keyword: String, cookie: String): List<PartitionHit> {
+        val plainUrl = partitionSearchUrl(keyword)
+        val signedUrl = runCatching { ABogus.signUrl(plainUrl, cookie, userAgent) }.getOrNull()
+        val body = signedUrl?.let {
+            runCatching { getBody(it, REFERER_HOME, cookie, attempts = 1) }.getOrNull()
+        } ?: runCatching { getBody(plainUrl, REFERER_HOME, cookie, attempts = 1) }.getOrNull()
+            ?: return emptyList()
+        return parsePartitionSearch(body)
+    }
+
+    /**
+     * 拉取单个匹配分区的房间：优先带 a_bogus 签名的 live.douyin.com 接口；
+     * 被风控（空响应）时回退到 webcast.amemv.com 的匿名分区房间接口。
+     */
+    private suspend fun fetchPartitionRooms(
+        hit: PartitionHit,
+        keyword: String,
+        cookie: String,
+    ): List<RoomSnapshot> {
+        val kw = URLEncoder.encode(keyword, "UTF-8").replace("+", "%20")
+        val referer = "$REFERER_WWW" + "search/$kw?source=switch_tab&type=live"
+        val categoryId = "${hit.type}_${hit.id}"
+        val signedUrl = runCatching { ABogus.signUrl(partitionUrl(categoryId), cookie, userAgent) }.getOrNull()
+        if (signedUrl != null) {
+            val body = runCatching { getBody(signedUrl, referer, cookie, attempts = 1) }.getOrNull()
+            if (!body.isNullOrBlank()) {
+                val rooms = parsePartitionRooms(body)
+                if (rooms.isNotEmpty()) return rooms
+                val root = runCatching { JSONObject(body) }.getOrNull()
+                // 接口正常返回且该分区当前确实没有正在福袋的房间
+                if (root?.optInt("status_code", 0) == 0) return emptyList()
+            }
+        }
+        val fallbackBody = runCatching {
+            getBody(amemvPartitionUrl(hit), referer, cookie, attempts = 2)
+        }.getOrNull() ?: return emptyList()
+        return parsePartitionRooms(fallbackBody)
     }
 
     /** 判断已缓存的直播间是否与搜索词相关（标题 / 主播 / 奖品 / 描述） */
@@ -440,8 +516,11 @@ class DouyinWebDataSource(
 
     /** 登录态下按关键词搜索直播间（带 a_bogus 签名），解析搜索结果中的房间 */
     private suspend fun searchSnapshots(keyword: String, now: Long, cookie: String): List<RoomSnapshot> {
+        val kw = URLEncoder.encode(keyword, "UTF-8").replace("+", "%20")
+        val referer = "$REFERER_WWW" + "search/$kw?source=switch_tab&type=live"
         val signedUrl = ABogus.signUrl(searchUrl(keyword), cookie, userAgent)
-        val body = runCatching { getBody(signedUrl, REFERER_WWW, cookie) }.getOrNull() ?: return emptyList()
+        val body = runCatching { getBody(signedUrl, referer, cookie, attempts = 1) }.getOrNull()
+            ?: return emptyList()
         return parseSearchRooms(body, now)
     }
 
@@ -610,9 +689,14 @@ class DouyinWebDataSource(
         )
     }
 
-    private fun getBody(url: String, referer: String, cookie: String): String {
+    private fun getBody(
+        url: String,
+        referer: String,
+        cookie: String,
+        attempts: Int = 2,
+    ): String {
         var lastError: Exception? = null
-        repeat(2) { attempt ->
+        repeat(attempts.coerceAtLeast(1)) { attempt ->
             try {
                 val builder = Request.Builder()
                     .url(url)
@@ -634,7 +718,7 @@ class DouyinWebDataSource(
             } catch (e: IOException) {
                 lastError = e
             }
-            if (attempt == 0) Thread.sleep(350)
+            if (attempt == 0 && attempts > 1) Thread.sleep(350)
         }
         throw lastError ?: IOException("请求失败")
     }
@@ -659,14 +743,32 @@ class DouyinWebDataSource(
     private fun searchUrl(keyword: String): String {
         val kw = URLEncoder.encode(keyword, "UTF-8").replace("+", "%20")
         return "https://www.douyin.com/aweme/v1/web/live/search/?device_platform=webapp&aid=6383" +
-            "&channel=channel_pc_web&search_channel=aweme_live_search&enable_history=1&keyword=$kw" +
-            "&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=" +
-            "&offset=0&count=20&need_filter_settings=1&pc_client_type=1&version_code=170400&version_name=17.4.0" +
-            "&cookie_enabled=true&screen_width=2560&screen_height=1440&browser_language=zh-CN" +
-            "&browser_platform=Win32&browser_name=Chrome&browser_version=131.0.0.0&browser_online=true" +
-            "&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10" +
-            "&cpu_core_num=8&device_memory=8&platform=PC"
+            "&channel=channel_pc_web&search_channel=aweme_live&search_source=switch_tab" +
+            "&query_correct_type=1&need_filter_settings=1&list_type=single&enable_history=1" +
+            "&keyword=$kw&is_filter_search=0&offset=0&count=20&pc_client_type=1" +
+            "&version_code=170400&version_name=17.4.0&os_version=10&cookie_enabled=true" +
+            "&screen_width=2560&screen_height=1440&browser_language=zh-CN&browser_platform=Win32" +
+            "&browser_name=Chrome&browser_version=131.0.0.0&browser_online=true" +
+            "&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&cpu_core_num=8" +
+            "&device_memory=8&platform=PC"
     }
+
+    /** 分区名称搜索（匿名可用）：返回名称匹配关键词的直播分区 */
+    private fun partitionSearchUrl(keyword: String): String {
+        val kw = URLEncoder.encode(keyword, "UTF-8").replace("+", "%20")
+        return "$REFERER_HOME" + "webcast/web/partition/search/?aid=6383&app_name=douyin_web" +
+            "&live_id=1&device_platform=web&language=zh-CN&browser_language=zh-CN" +
+            "&browser_platform=Win32&browser_name=Chrome&browser_version=131.0.0.0" +
+            "&cookie_enabled=true&screen_width=1920&screen_height=1080&keyword=$kw"
+    }
+
+    /** 分区房间匿名回退通道（webcast.amemv.com，无需签名） */
+    private fun amemvPartitionUrl(hit: PartitionHit): String =
+        "https://webcast.amemv.com/webcast/web/partition/detail/room/v2/?aid=6383" +
+            "&app_name=douyin_web&live_id=1&device_platform=web&language=zh-CN" +
+            "&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome" +
+            "&browser_version=120.0.0.0&partition=${hit.id}&partition_type=${hit.type}" +
+            "&count=15&offset=0&cookie_enabled=true&screen_width=1920&screen_height=1080"
 
     private fun lotteryUrl(roomId: String, queryFrom: Int = 1): String = "$REFERER_HOME" +
         "webcast/lottery/melon/lottery_info/?aid=6383&app_name=douyin_web&live_id=1" +
@@ -694,6 +796,12 @@ class DouyinWebDataSource(
         /** 单轮刷新最多请求多少条直播间的福袋明细 */
         private const val MAX_DETAIL_FETCH_PER_CYCLE = 24
 
+        /** 搜索时最多查询多少个匹配分区 */
+        private const val MAX_SEARCH_PARTITIONS = 3
+
+        /** 登录态搜索接口最多复核多少个候选房间 */
+        private const val MAX_SEARCH_CANDIDATES = 10
+
         /** 内容分区页抓取结果缓存时间 */
         private const val CATEGORY_DISCOVERY_TTL_MS = 15 * 60 * 1000L
         internal val CATEGORY_IDS = listOf("4_101", "4_102", "4_103", "4_104", "4_105", "4_106", "4_107", "4_108")
@@ -703,6 +811,31 @@ class DouyinWebDataSource(
             .readTimeout(12, TimeUnit.SECONDS)
             .callTimeout(16, TimeUnit.SECONDS)
             .build()
+
+        /** 分区搜索结果中的一个直播分区 */
+        internal data class PartitionHit(
+            val id: String,
+            val type: String,
+            val title: String,
+        )
+
+        /** 解析分区名称搜索接口：`data.SearchResult[].partition` */
+        internal fun parsePartitionSearch(json: String): List<PartitionHit> {
+            val root = runCatching { JSONObject(json) }.getOrNull() ?: return emptyList()
+            if (root.optInt("status_code", 0) != 0) return emptyList()
+            val items = root.optJSONObject("data")?.optJSONArray("SearchResult") ?: return emptyList()
+            val result = ArrayList<PartitionHit>()
+            for (i in 0 until items.length()) {
+                val partition = items.optJSONObject(i)?.optJSONObject("partition") ?: continue
+                val id = partition.optString("id_str").trim()
+                    .ifEmpty { partition.optLong("id", 0L).takeIf { it > 0 }?.toString().orEmpty() }
+                if (id.isEmpty()) continue
+                val type = partition.optInt("type", 1).let { if (it > 0) it.toString() else "1" }
+                if (result.any { it.id == id && it.type == type }) continue
+                result.add(PartitionHit(id = id, type = type, title = partition.optString("title").trim()))
+            }
+            return result
+        }
 
         /** 一个带进行中福袋的直播间快照 */
         internal data class RoomSnapshot(
@@ -827,7 +960,7 @@ class DouyinWebDataSource(
                         else result.putIfAbsent(snapshot.roomId, snapshot)
                     }
                 }
-                if (obj.has("id_str") && obj.optJSONObject("owner") != null) {
+                if ((obj.has("id_str") || obj.has("room_id_str")) && obj.optJSONObject("owner") != null) {
                     snapshotFromRoom(obj, webRidOverride = parentWebRid)?.let { snapshot ->
                         if (snapshot.signalKnown) result[snapshot.roomId] = snapshot
                         else result.putIfAbsent(snapshot.roomId, snapshot)
@@ -845,12 +978,18 @@ class DouyinWebDataSource(
                             }
                         }
                         is String -> {
-                            // 部分布局把房间数据以字符串形式放在 rawdata 等字段中
-                            if (value.length > 40 && value.startsWith("{") &&
-                                (key.contains("rawdata", true) || key.contains("room", true) ||
-                                    key.contains("live", true))
+                            // 部分布局把房间数据以字符串形式放在 rawdata 等字段中（可能带尾部 ... 截断标记）
+                            val trimmed = value.trim()
+                            if (trimmed.length > 40 && trimmed.startsWith("{") &&
+                                (key.contains("rawdata", true) || key.contains("raw_data", true) ||
+                                    key.contains("room", true) || key.contains("live", true))
                             ) {
-                                runCatching { JSONObject(value) }.getOrNull()?.let { visit(it, parentWebRid) }
+                                val cleaned = trimmed.removeSuffix("...").trim()
+                                val parsed = runCatching { JSONObject(cleaned) }.getOrNull()
+                                    ?: runCatching {
+                                        JSONObject(extractFirstJsonObject(cleaned).orEmpty())
+                                    }.getOrNull()
+                                parsed?.let { visit(it, parentWebRid) }
                             }
                         }
                     }
@@ -863,6 +1002,7 @@ class DouyinWebDataSource(
         /** 从房间 JSON 对象提取直播间快照；无进行中福袋信号时返回 signalKnown=false 的候选 */
         private fun snapshotFromRoom(room: JSONObject, webRidOverride: String?): RoomSnapshot? {
             val roomId = room.optString("id_str").takeIf { it.matches(DIGITS) }
+                ?: room.optString("room_id_str").takeIf { it.matches(DIGITS) }
                 ?: room.optLong("id", 0L).takeIf { it > 0 }?.toString()
                 ?: return null
             val owner = room.optJSONObject("owner")
