@@ -4,8 +4,8 @@ package com.dake.luckybagradar.data
  * 直播间福袋数据源抽象。
  *
  * 实现类：
- * - [MockLiveRoomDataSource]：内置演示数据，开箱即用；
- * - [OfficialApiDataSource]：抖音开放平台数据源骨架，需自行接入授权与接口。
+ * - [DouyinWebDataSource]：抖音直播网页端实时数据（真实房间 + 福袋信号/明细）；
+ * - [MockLiveRoomDataSource]：内置演示数据，真实数据不可用时自动回退。
  */
 interface LiveRoomDataSource {
     /** 拉取当前带有福袋的直播间列表 */

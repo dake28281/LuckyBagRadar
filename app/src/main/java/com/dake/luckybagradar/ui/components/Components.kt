@@ -30,14 +30,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.dake.luckybagradar.data.PrizeCategory
 import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.AvatarPalettes
+import com.dake.luckybagradar.ui.theme.DouyinCyan
 import com.dake.luckybagradar.ui.theme.DouyinRed
 import com.dake.luckybagradar.ui.theme.Outline
 import com.dake.luckybagradar.ui.theme.SurfaceVariant
@@ -45,7 +48,7 @@ import com.dake.luckybagradar.ui.theme.TextPrimary
 import com.dake.luckybagradar.ui.theme.TextSecondary
 import com.dake.luckybagradar.util.formatCountdown
 
-/** 主播头像：渐变圆底 + 昵称首字，可选“直播中”角标 */
+/** 主播头像：优先加载真实头像，失败/缺省时回退为渐变圆底 + 昵称首字，可选“直播中”角标 */
 @Composable
 fun AnchorAvatar(
     name: String,
@@ -53,22 +56,34 @@ fun AnchorAvatar(
     size: Dp,
     modifier: Modifier = Modifier,
     showLiveBadge: Boolean = false,
+    avatarUrl: String? = null,
 ) {
     val palette = AvatarPalettes[Math.floorMod(seed, AvatarPalettes.size)]
     Box(modifier = modifier.size(size)) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(palette.first, palette.second))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = name.take(1).ifEmpty { "?" },
-                color = Color.White,
-                fontSize = (size.value * 0.42f).sp,
-                fontWeight = FontWeight.Bold,
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = "$name 的头像",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
             )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(palette.first, palette.second))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = name.take(1).ifEmpty { "?" },
+                    color = Color.White,
+                    fontSize = (size.value * 0.42f).sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
         if (showLiveBadge) {
             Row(
@@ -342,6 +357,34 @@ fun DemoBadge(modifier: Modifier = Modifier) {
             .border(1.dp, Amber.copy(alpha = 0.4f), shape)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     )
+}
+
+/** 青色“实时数据”徽标 */
+@Composable
+fun RealBadge(modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(DouyinCyan.copy(alpha = 0.14f))
+            .border(1.dp, DouyinCyan.copy(alpha = 0.4f), shape)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(DouyinCyan)
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(
+            text = "实时数据",
+            color = DouyinCyan,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
 }
 
 /** 1dp 分割线 */

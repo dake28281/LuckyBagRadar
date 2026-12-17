@@ -37,8 +37,10 @@ class LuckyBagRepository(
 
     private val refreshMutex = Mutex()
     private var tickerJob: Job? = null
+    private var pollJob: Job? = null
+    private var hasLoadedRemote = false
 
-    /** 启动：首次拉取 + 开启每秒心跳 */
+    /** 启动：首次拉取 + 开启每秒心跳（真实数据模式下另开定时轮询） */
     fun start() {
         scope.launch { refresh() }
         if (tickerJob?.isActive != true) {
@@ -49,12 +51,22 @@ class LuckyBagRepository(
                 }
             }
         }
+        if (!remoteIsDemo && pollJob?.isActive != true) {
+            pollJob = scope.launch {
+                while (currentCoroutineContext().isActive) {
+                    delay(POLL_MS)
+                    refresh()
+                }
+            }
+        }
     }
 
-    /** 停止每秒心跳（测试时可调用） */
+    /** 停止心跳与轮询（测试时可调用） */
     fun stop() {
         tickerJob?.cancel()
         tickerJob = null
+        pollJob?.cancel()
+        pollJob = null
     }
 
     suspend fun refresh() {
@@ -63,10 +75,13 @@ class LuckyBagRepository(
             _isRefreshing.value = true
             val remote = runCatching { remoteSource.fetchRooms() }.getOrNull()
             if (!remote.isNullOrEmpty()) {
+                hasLoadedRemote = !remoteIsDemo
                 _isDemoData.value = remoteIsDemo
                 _rooms.value = remote
+            } else if (!remoteIsDemo && hasLoadedRemote && _rooms.value.isNotEmpty()) {
+                // 真实数据源偶发失败（限流/网络抖动）：保留上一次真实结果，不切回演示数据
             } else {
-                // 正式数据源未配置/不可用：回退到演示数据，保证界面始终可用
+                // 首次加载失败：回退到演示数据，保证界面始终可用
                 _isDemoData.value = true
                 _rooms.value = fallbackSource.fetchRooms()
             }
@@ -78,6 +93,25 @@ class LuckyBagRepository(
 
     private fun tick() {
         val now = System.currentTimeMillis()
+        if (!_isDemoData.value) {
+            // 真实数据不做任何模拟：只把倒计时已结束且明细可用的福袋标记为已开奖（名单以抖音内为准）
+            val updated = _rooms.value.map { room ->
+                var roomChanged = false
+                val bags = room.luckyBags.map { bag ->
+                    if (bag.status == BagStatus.ONGOING && bag.detailAvailable &&
+                        bag.endTimeMillis in 1 until now
+                    ) {
+                        roomChanged = true
+                        bag.copy(status = BagStatus.DRAWN)
+                    } else {
+                        bag
+                    }
+                }
+                if (roomChanged) room.copy(luckyBags = bags) else room
+            }
+            _rooms.value = updated
+            return
+        }
         var anyChanged = false
         val updated = _rooms.value.map { room ->
             var roomChanged = false
@@ -112,6 +146,7 @@ class LuckyBagRepository(
 
     companion object {
         private const val TICK_MS = 1_000L
+        private const val POLL_MS = 60_000L
         private const val MAX_PARTICIPANTS = 99_999
     }
 }

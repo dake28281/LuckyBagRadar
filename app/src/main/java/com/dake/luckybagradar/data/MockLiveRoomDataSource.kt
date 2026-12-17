@@ -50,6 +50,7 @@ private fun defaultDesc(category: PrizeCategory): String = when (category) {
     PrizeCategory.GAMING -> "官方周边，48 小时内发货"
     PrizeCategory.RED_PACKET -> "现金红包，24 小时内到账"
     PrizeCategory.HOME -> "品质家居，全国包邮"
+    PrizeCategory.OTHER -> "直播间福袋奖品，以主播公布为准"
 }
 
 private fun buildBag(id: String, spec: BagSpec, now: Long): LuckyBag {

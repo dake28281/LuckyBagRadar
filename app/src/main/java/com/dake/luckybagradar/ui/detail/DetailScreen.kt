@@ -69,6 +69,7 @@ import com.dake.luckybagradar.ui.components.DemoBadge
 import com.dake.luckybagradar.ui.components.GradientButton
 import com.dake.luckybagradar.ui.components.MiniAvatar
 import com.dake.luckybagradar.ui.components.PrizeBadge
+import com.dake.luckybagradar.ui.components.RealBadge
 import com.dake.luckybagradar.ui.components.ThinDivider
 import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.AmberSoft
@@ -124,13 +125,12 @@ fun DetailScreen(
 
     val onEnterRoom: () -> Unit = enter@{
         val room = state.room ?: return@enter
-        val demoPrefix = if (state.isDemoData) "演示模式：" else ""
         when (DouyinNavigator.openLiveRoom(context, room)) {
             DouyinNavigator.Result.OPENED_APP ->
-                showMessage("${demoPrefix}已用示例房间号唤起抖音直播间")
+                showMessage(if (state.isDemoData) "演示模式：已用示例房间号唤起抖音直播间" else "已唤起抖音直播间")
 
             DouyinNavigator.Result.OPENED_WEB ->
-                showMessage("${demoPrefix}已通过浏览器打开直播间网页版")
+                showMessage(if (state.isDemoData) "演示模式：已通过浏览器打开直播间网页版" else "已通过浏览器打开直播间网页版")
 
             DouyinNavigator.Result.FAILED -> {
                 DouyinNavigator.copyLink(context, room)
@@ -277,6 +277,8 @@ private fun DetailTopBar(isDemoData: Boolean, onBack: () -> Unit) {
         Spacer(Modifier.weight(1f))
         if (isDemoData) {
             DemoBadge(modifier = Modifier.padding(end = 12.dp))
+        } else {
+            RealBadge(modifier = Modifier.padding(end = 12.dp))
         }
     }
 }
@@ -305,6 +307,7 @@ private fun RoomHeader(
                 seed = room.avatarSeed,
                 size = 64.dp,
                 showLiveBadge = true,
+                avatarUrl = room.avatarUrl,
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -405,6 +408,14 @@ private fun RoomHeader(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "演示模式：房间号为示例数据，接入真实数据源后将直达对应直播间",
+                fontSize = 10.sp,
+                color = TextTertiary,
+                lineHeight = 14.sp,
+            )
+        } else {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "数据来源：抖音直播网页端实时抓取，福袋详情以直播间内公布为准",
                 fontSize = 10.sp,
                 color = TextTertiary,
                 lineHeight = 14.sp,
@@ -539,36 +550,50 @@ private fun BagCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "${bag.category.label} · 共${bag.totalCount}份",
-                    fontSize = 11.sp,
-                    color = TextSecondary,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${bag.condition.label} · ${bag.prizeDesc}",
-                    fontSize = 11.sp,
-                    color = TextTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (bag.detailAvailable) {
+                    Text(
+                        text = "${bag.category.label} · 共${bag.totalCount}份",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "${bag.condition.label} · ${bag.prizeDesc}",
+                        fontSize = 11.sp,
+                        color = TextTertiary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        text = "奖品、倒计时与参与人数需进入直播间查看",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
             StatusBadge(ongoing = ongoing)
         }
 
         Spacer(Modifier.height(12.dp))
-        if (ongoing) {
-            OngoingPanel(bag = bag, remaining = remaining)
+        if (!bag.detailAvailable) {
+            UnknownDetailPanel()
         } else {
-            DrawnPanel(bag = bag)
-        }
+            if (ongoing) {
+                OngoingPanel(bag = bag, remaining = remaining)
+            } else {
+                DrawnPanel(bag = bag)
+            }
 
-        Spacer(Modifier.height(12.dp))
-        ThinDivider()
-        Spacer(Modifier.height(10.dp))
-        WinnersSection(bag = bag)
+            Spacer(Modifier.height(12.dp))
+            ThinDivider()
+            Spacer(Modifier.height(10.dp))
+            WinnersSection(bag = bag)
+        }
 
         if (ongoing) {
             Spacer(Modifier.height(12.dp))
@@ -580,6 +605,34 @@ private fun BagCard(
                 height = 42.dp,
             )
         }
+    }
+}
+
+/** 真实福袋信号在网页端未返回明细时的说明面板（不展示伪造数字） */
+@Composable
+private fun UnknownDetailPanel() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF1A1A24))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Icon(
+            Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = TextTertiary,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(15.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "该直播间正在发放福袋。抖音网页端未返回奖品、倒计时和参与人数，请点击下方按钮进入直播间查看。",
+            fontSize = 12.sp,
+            color = TextSecondary,
+            lineHeight = 18.sp,
+        )
     }
 }
 
@@ -774,7 +827,11 @@ private fun WinnersSection(bag: LuckyBag) {
         }
 
         else -> {
-            Text("暂无中奖名单", fontSize = 12.sp, color = TextTertiary)
+            Text(
+                text = if (bag.status == BagStatus.DRAWN) "中奖名单以抖音直播间内公布为准" else "暂无中奖名单",
+                fontSize = 12.sp,
+                color = TextTertiary,
+            )
         }
     }
 }

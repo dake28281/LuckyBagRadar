@@ -79,8 +79,8 @@ class HomeViewModel(private val repository: LuckyBagRepository) : ViewModel() {
     }
 
     private fun roomComparator(sortMode: RoomSort): Comparator<LiveRoom> {
-        // 仍有福袋进行中的直播间排在前面
-        val ongoingFirst = compareBy<LiveRoom> { if (it.nextBagEndMillis == null) 1 else 0 }
+        // 仍有福袋进行中的直播间排在前面（含仅捕获到福袋信号、明细未知的房间）
+        val ongoingFirst = compareBy<LiveRoom> { if (it.ongoingBags.isEmpty()) 1 else 0 }
         return when (sortMode) {
             RoomSort.SOONEST -> ongoingFirst
                 .thenBy { it.nextBagEndMillis ?: Long.MAX_VALUE }

@@ -2,6 +2,8 @@
 
 一款用来**搜寻抖音直播间正在进行中的福袋抽奖**的 Android App。首页聚合展示带福袋的直播间，点进详情页可以看福袋奖品分类、开奖倒计时、当前参与人数、中奖名单，并一键跳转抖音直播间观看/参与。
 
+> 默认使用**抖音直播网页端实时数据**（无需登录）：实时扫描正在发福袋的直播间，展示真实标题、主播、头像、粉丝数与在线人数；接口不可用时自动回退到内置演示数据。
+
 > 技术栈：Kotlin + Jetpack Compose（Material 3）+ Navigation Compose + Coroutines/StateFlow，minSdk 26 / targetSdk 35，单 Activity 纯 Compose 架构。
 
 ## 下载安装
@@ -14,6 +16,12 @@
 | 首页（直播间列表） | 分类筛选 | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
 | --- | --- | --- | --- |
 | <img src="docs/screenshots/01_home.png" width="240"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="240"/> | <img src="docs/screenshots/03_detail_top.png" width="240"/> | <img src="docs/screenshots/04_detail_winners.png" width="240"/> |
+
+真实数据模式（顶部为「实时数据」徽标）：
+
+| 实时首页 | 仅有福袋信号（未返回明细） | 拿到完整福袋明细 |
+| --- | --- | --- |
+| <img src="docs/screenshots/06_real_home.png" width="240"/> | <img src="docs/screenshots/07_real_detail_unknown.png" width="240"/> | <img src="docs/screenshots/08_real_detail_known.png" width="240"/> |
 
 截图由 `ScreenshotTest`（Robolectric 原生图形渲染）在 JVM 上真实渲染导出，见下文「测试」。
 
@@ -41,7 +49,7 @@ LuckyBagRadar/
 │   │   ├── Models.kt               # LiveRoom / LuckyBag / Winner / PrizeCategory 等模型
 │   │   ├── LiveRoomDataSource.kt   # 数据源接口 + WinnerFactory（中奖名单生成）
 │   │   ├── MockLiveRoomDataSource.kt  # 内置 16 个直播间、37 个福袋的演示数据
-│   │   ├── OfficialApiDataSource.kt   # 抖音开放平台数据源骨架（真实数据接入点）
+│   │   ├── DouyinWebDataSource.kt   # 抖音直播网页端实时数据源（真实房间 + 福袋信号/明细解析）
 │   │   └── LuckyBagRepository.kt   # 状态仓库：拉取数据 + 每秒心跳（参与人数增长、倒计时归零自动开奖）
 │   ├── ui/
 │   │   ├── LuckyBagNavHost.kt      # 导航：home → room/{roomId}
@@ -86,13 +94,29 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 
 ## 数据源说明（重要）
 
-抖音直播间的福袋数据（参与人数、开奖倒计时、中奖名单）属于**直播间内互动数据**，并没有公开的免授权接口，稳定获取需要通过**抖音开放平台**申请直播相关能力，或使用已获授权的合规数据服务。因此本项目把数据层做成可插拔的：
+### 默认真实数据：`DouyinWebDataSource`
 
-1. **默认：演示数据源** `MockLiveRoomDataSource`
-   - 每次启动/刷新以当前时间为基准生成 16 个直播间、37 个福袋（25 个进行中 + 12 个已开奖）；
-   - 仓库每秒心跳：参与人数缓慢增长，倒计时归零的福袋会自动变为「已开奖」并生成中奖名单，可完整体验整个交互链路；
-   - 界面会显示「演示数据」徽标，点击「进入直播间观看」会使用**示例房间号**走真实的跳转逻辑（会唤起抖音或浏览器，但直播间可能不存在）。
-2. **接入真实数据**：实现 `OfficialApiDataSource.fetchRooms()`（文件内有步骤注释），把接口返回映射为 `LiveRoom` / `LuckyBag`，再将 `app/build.gradle.kts` 中 `USE_OFFICIAL_API` 改为 `true` 即可，UI 层无需改动；正式数据源不可用时会自动回退到演示数据。
+不依赖任何第三方服务，直接请求抖音直播网页端（`live.douyin.com`，公开可访问、无需登录）：
+
+1. **发现福袋直播间**：连续拉取 `GET https://live.douyin.com/webcast/feed/`（每轮约 20 个直播间，3 轮去重合并），
+   仅保留 `others.web_enter_benefit_point_data.has_ongoing_lottery == true` 的直播间。
+   房间标题、主播昵称、抖音号、头像、粉丝数、在线人数均为接口返回的真实字段。
+2. **福袋明细**：对带福袋的房间调用 `GET https://live.douyin.com/webcast/lottery/melon/lottery_info/`，
+   若返回 `lottery_info`，解析真实奖品名、开奖时间、参与人数（`candidate_num`）、奖品份数、参与条件（口令/粉丝团等）。
+3. **实时刷新**：仓库每 60 秒自动重新扫描一次；前台点击刷新按钮立即重扫；真实模式不做任何人数模拟增长。
+
+**平台限制（如实展示，不伪造数据）**：
+
+- 未登录态下，`lottery_info` 多数情况返回空对象，此时只能确认真实房间「正在发福袋」，
+  界面会显示「福袋进行中 · 点击进直播间查看」，进入详情后引导跳转直播间，**不编造奖品、倒计时和参与人数**（对应 `LuckyBag.detailAvailable = false`）。
+- 抖音网页端不公开福袋中奖名单，已开奖福袋会提示「中奖名单以抖音直播间内公布为准」。
+- 若 Feed 请求失败或当前没有带福袋的直播间，会自动回退到内置演示数据，并在顶部显示「演示数据」徽标。
+- 想关闭真实数据、只用演示数据：把 `app/build.gradle.kts` 中 `USE_REAL_DOUYIN_DATA` 改为 `false`。
+
+### 演示数据：`MockLiveRoomDataSource`
+
+- 每次启动/刷新以当前时间为基准生成 16 个直播间、37 个福袋（25 个进行中 + 12 个已开奖）；
+- 仓库每秒心跳：参与人数缓慢增长，倒计时归零的福袋会自动变为「已开奖」并生成中奖名单，可完整体验整个交互链路（仅在演示模式下生效）。
 
 ## 测试
 
@@ -102,11 +126,15 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 - `homeFilteredByBeautyCategory`：点击「美妆护肤」分类后的筛选结果
 - `detailScreen`：直播间详情页顶部、滚动后的已开奖福袋与中奖名单
 
+- `ScreenshotTest`：演示数据模式界面（首页、筛选、详情）
+- `RealDataScreenshotTest`：真实数据模式界面（实时首页、福袋信号详情、完整明细详情）
+- `DouyinWebDataSourceTest`：Feed 过滤、福袋 JSON 解析、奖品分类与计数解析的单元测试
+
 由于界面有每秒跳动的倒计时，测试里关闭了时钟自动推进（`autoAdvance = false`）并手动 pump 主线程 Looper。
 
 ## 后续可以做的
 
-- 接入真实数据源（抖音开放平台），并加定时轮询/下拉刷新
+- 支持导入抖音网页版登录 Cookie（配合请求签名）以读取需登录才返回的福袋明细
 - 福袋开奖前本地提醒（WorkManager + 通知）
 - 收藏关注的直播间、搜索主播/奖品关键词
 - 中奖名单分页与「往期中奖」查看

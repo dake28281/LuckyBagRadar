@@ -13,6 +13,8 @@ enum class PrizeCategory(val label: String, val emoji: String, val accent: Long)
     GAMING("游戏周边", "🎮", 0xFF7C8CFF),
     RED_PACKET("现金红包", "🧧", 0xFFFF4D5E),
     HOME("家居百货", "🏠", 0xFF3FC8D6),
+    /** 未能从接口获取奖品名称时的兜底分类 */
+    OTHER("其他", "🎁", 0xFF8E8EA0),
 }
 
 enum class BagStatus {
@@ -28,6 +30,7 @@ enum class JoinCondition(val label: String) {
     FANS_CLUB("加入粉丝团"),
     COMMENT("发送指定评论"),
     FOLLOW_AND_FANS("关注并加粉丝团"),
+    ANYONE("点击参与"),
 }
 
 data class Winner(
@@ -54,6 +57,11 @@ data class LuckyBag(
     val condition: JoinCondition,
     val status: BagStatus,
     val winners: List<Winner> = emptyList(),
+    /**
+     * 是否拿到了福袋的完整明细（奖品、倒计时、参与人数等）。
+     * 真实数据源在抖音网页端未返回福袋明细时为 false，界面会提示进入直播间查看。
+     */
+    val detailAvailable: Boolean = true,
 )
 
 /**
@@ -70,6 +78,8 @@ data class LiveRoom(
     val anchorId: String,
     /** 头像底色种子（UI 据此生成渐变头像） */
     val avatarSeed: Int,
+    /** 真实头像地址（真实数据源提供，UI 优先加载该图） */
+    val avatarUrl: String? = null,
     val fansCount: Long,
     val onlineCount: Long,
     /** 直播分区，如 带货 / 游戏 / 美食 */
@@ -80,9 +90,9 @@ data class LiveRoom(
     val ongoingBags: List<LuckyBag>
         get() = luckyBags.filter { it.status == BagStatus.ONGOING }
 
-    /** 最近一个即将开奖的福袋的开奖时间 */
+    /** 最近一个即将开奖的福袋的开奖时间（忽略倒计时未知的福袋） */
     val nextBagEndMillis: Long?
-        get() = ongoingBags.minOfOrNull { it.endTimeMillis }
+        get() = ongoingBags.filter { it.endTimeMillis > 0 }.minOfOrNull { it.endTimeMillis }
 
     /** 该直播间是否包含指定分类的福袋 */
     fun hasCategory(category: PrizeCategory): Boolean =

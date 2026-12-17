@@ -55,6 +55,7 @@ import com.dake.luckybagradar.ui.components.CountdownPill
 import com.dake.luckybagradar.ui.components.DemoBadge
 import com.dake.luckybagradar.ui.components.InfoPill
 import com.dake.luckybagradar.ui.components.PrizePreviewChip
+import com.dake.luckybagradar.ui.components.RealBadge
 import com.dake.luckybagradar.ui.components.ThinDivider
 import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.Bg
@@ -169,6 +170,9 @@ private fun HomeHeader(
                 if (isDemoData) {
                     Spacer(Modifier.width(8.dp))
                     DemoBadge()
+                } else {
+                    Spacer(Modifier.width(8.dp))
+                    RealBadge()
                 }
             }
             Spacer(Modifier.height(3.dp))
@@ -262,6 +266,7 @@ private fun RoomCard(
                 seed = room.avatarSeed,
                 size = 54.dp,
                 showLiveBadge = true,
+                avatarUrl = room.avatarUrl,
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -334,34 +339,54 @@ private fun RoomCard(
 
         val ongoing = room.luckyBags
             .filter { it.status == BagStatus.ONGOING }
-            .sortedBy { it.endTimeMillis }
+            .sortedBy { if (it.detailAvailable) it.endTimeMillis else Long.MAX_VALUE }
+        val ongoingWithDetail = ongoing.filter { it.detailAvailable && it.endTimeMillis > 0 }
         if (ongoing.isNotEmpty()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                CountdownPill(remainingMillis = ongoing.first().endTimeMillis - now)
-                InfoPill(
-                    icon = Icons.Rounded.CardGiftcard,
-                    text = "${ongoing.size} 个福袋进行中",
-                    tint = Amber,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ongoing.take(2).forEach { bag: LuckyBag ->
-                    PrizePreviewChip(
-                        emoji = bag.category.emoji,
-                        prizeName = bag.prizeName,
-                        modifier = Modifier.weight(1f, fill = false),
+                if (ongoingWithDetail.isNotEmpty()) {
+                    CountdownPill(remainingMillis = ongoingWithDetail.first().endTimeMillis - now)
+                    InfoPill(
+                        icon = Icons.Rounded.CardGiftcard,
+                        text = "${ongoing.size} 个福袋进行中",
+                        tint = Amber,
+                    )
+                } else {
+                    // 真实数据仅捕获到“福袋进行中”信号（网页端未返回明细），不展示伪造倒计时
+                    InfoPill(
+                        icon = Icons.Rounded.CardGiftcard,
+                        text = "福袋进行中 · 点击进直播间查看",
+                        tint = Amber,
                     )
                 }
-                if (ongoing.size > 2) {
-                    Text("+${ongoing.size - 2}", fontSize = 11.sp, color = TextSecondary)
+            }
+            Spacer(Modifier.height(8.dp))
+            if (ongoingWithDetail.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ongoingWithDetail.take(2).forEach { bag: LuckyBag ->
+                        PrizePreviewChip(
+                            emoji = bag.category.emoji,
+                            prizeName = bag.prizeName,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (ongoingWithDetail.size > 2) {
+                        Text("+${ongoingWithDetail.size - 2}", fontSize = 11.sp, color = TextSecondary)
+                    }
                 }
+            } else {
+                Text(
+                    text = "实时的福袋信号；奖品与倒计时请进入直播间查看",
+                    fontSize = 11.sp,
+                    color = TextTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         } else {
             val latest = room.luckyBags.maxByOrNull { it.endTimeMillis }

@@ -30,11 +30,11 @@ android {
         applicationId = "com.dake.luckybagradar"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
-        // false 时使用内置演示数据源；接入抖音开放平台后可改为 true
-        buildConfigField("boolean", "USE_OFFICIAL_API", "false")
+        // true：默认使用抖音直播网页端实时数据（失败自动回退演示数据）；false：仅使用内置演示数据
+        buildConfigField("boolean", "USE_REAL_DOUYIN_DATA", "true")
     }
 
     signingConfigs {
@@ -103,6 +103,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.navigation:navigation-compose:2.8.5")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("io.coil-kt:coil-compose:2.7.0")
 
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
