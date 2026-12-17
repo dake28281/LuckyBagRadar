@@ -10,42 +10,43 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
  * 抖音直播网页端真实数据源。
  *
- * 数据链路（均来自 live.douyin.com）：
- * 1. `GET /webcast/feed/` 拉取当前直播推荐 Feed，返回真实直播间列表；
- *    其中 `others.web_enter_benefit_point_data.has_ongoing_lottery == true` 表示该直播间正在发福袋。
- * 2. 对带福袋的直播间调用 `GET /webcast/lottery/melon/lottery_info/` 获取福袋明细
- *    （奖品、开奖时间、参与人数、参与条件等）。该接口需要：
- *    - 登录态 Cookie（在 App 内登录抖音后获取，通过 [cookieProvider] 提供）；
- *    - `msToken` + `a_bogus` 请求签名（见 [ABogus]）；
- *    - `Referer: https://live.douyin.com/<webRid>`。
+ * 搜寻规则（多路发现 + 分类定向搜索）：
+ * 1. **推荐 Feed**：并行拉取多轮 `GET /webcast/feed/`，找出 `has_ongoing_lottery == true` 的直播间；
+ * 2. **内容分区页**：抓取 `https://live.douyin.com/categorynew/{分区}` 的 SSR 数据，
+ *    覆盖聊天 / 音乐 / 游戏 / 二次元 / 舞蹈 / 文化 / 生活 / 运动 8 个分区，
+ *    从页面内嵌房间数据中筛选正在发福袋的直播间（结果按 TTL 缓存，减少流量）；
+ * 3. **关键词搜索**：登录态下请求 `https://www.douyin.com/aweme/v1/web/live/search/`（带 `a_bogus` 签名），
+ *    按关键词（如“美妆 福袋”“超级福袋”）定向搜索相关直播间；搜索结果中未携带福袋信号的房间
+ *    会用 `lottery_info` 复核，确认正在进行才展示。
  *
- * 数据量优化：
- * - 并行拉取多轮 Feed 并去重，发现更多正在进行福袋的直播间；
- * - 在内存中缓存最近发现过的房间（TTL 内），后续刷新即使 Feed 轮换也能保留仍在进行福袋的房间；
- * - 对缓存中的房间按需刷新福袋明细（默认 90 秒一次），避免每个房间每秒都重复请求。
- *
- * 未登录或接口不返回明细时，只生成 `detailAvailable = false` 的福袋占位，不伪造任何数字。
+ * 福袋明细：
+ * - `GET /webcast/lottery/melon/lottery_info/` 获取奖品、开奖时间、参与人数、参与条件等，
+ *   需要登录态 Cookie + `msToken`/`a_bogus` + `Referer: https://live.douyin.com/<webRid>`；
+ * - 福袋类型识别：接口标记 / 文本含“超级福袋”，或电商直播间（带货）内的抽奖，标记为超级福袋；
+ * - 未登录或接口不返回明细时，只生成 `detailAvailable = false` 的福袋占位，不伪造任何数字。
  */
 class DouyinWebDataSource(
     private val client: OkHttpClient = defaultClient(),
     private val clock: () -> Long = { System.currentTimeMillis() },
     /** 登录态 Cookie 提供者（来自 App 内 WebView 登录后的本地存储） */
     private val cookieProvider: () -> String = { "" },
-    /** 并行拉取 Feed 的轮数（每轮约 20 个房间），轮数越多发现的福袋直播间越多 */
-    private val feedRounds: Int = 16,
+    /** 并行拉取 Feed 的轮数（每轮约 20 个房间）；分区页与关键词搜索会进一步扩充结果 */
+    private val feedRounds: Int = 2,
     /** 每批并行请求数 */
     private val batchSize: Int = 4,
     private val userAgent: String = USER_AGENT,
 ) : LiveRoomDataSource {
 
     private data class CachedRoom(
-        val snapshot: RoomSnapshot,
+        var snapshot: RoomSnapshot,
         val lastSeenAt: Long,
         var detail: LuckyBag? = null,
         var detailAt: Long = 0L,
@@ -63,12 +64,40 @@ class DouyinWebDataSource(
     private val cache = LinkedHashMap<String, CachedRoom>()
     private var lastCookie: String? = null
 
-    override suspend fun fetchRooms(): List<LiveRoom> = withContext(Dispatchers.IO) {
+    /** 内容分区页抓取结果缓存（减少重复下载大页面） */
+    private var categorySnapshots: List<RoomSnapshot> = emptyList()
+    private var categoryFetchedAt: Long = 0L
+
+    override suspend fun fetchRooms(keyword: String?): List<LiveRoom> = withContext(Dispatchers.IO) {
         val now = clock()
         val cookie = cookieProvider().trim()
+        val loggedIn = DouyinSessionStore.isLoggedInCookie(cookie)
 
-        val discovered = fetchFeedSnapshots(now, cookie)
-        if (discovered.isEmpty()) throw IOException("当前未发现正在进行福袋的直播间")
+        // 三路并行发现：推荐 Feed + 内容分区页 + （登录态）关键词搜索
+        val discovered = LinkedHashMap<String, RoomSnapshot>()
+        val (feedResult, categoryList) = coroutineScope {
+            val feed = async { runCatching { fetchFeedSnapshots(now, cookie) } }
+            val categories = async {
+                runCatching { fetchCategorySnapshots(now, cookie) }.getOrDefault(emptyList())
+            }
+            feed.await() to categories.await()
+        }
+        feedResult.onSuccess { snapshots ->
+            snapshots.forEach { (id, snapshot) -> discovered.putIfAbsent(id, snapshot) }
+        }
+        categoryList.forEach { snapshot -> discovered.putIfAbsent(snapshot.roomId, snapshot) }
+
+        if (!keyword.isNullOrBlank() && loggedIn) {
+            val searched = runCatching { searchSnapshots(keyword, now, cookie) }.getOrDefault(emptyList())
+            searched.forEach { snapshot -> discovered.putIfAbsent(snapshot.roomId, snapshot) }
+        }
+
+        if (discovered.isEmpty()) {
+            if (feedResult.isFailure && categoryList.isEmpty()) {
+                throw feedResult.exceptionOrNull() ?: IOException("抖音直播 Feed 请求失败")
+            }
+            throw IOException("当前未发现正在进行福袋的直播间")
+        }
 
         // 登录态变化（登录/退出）时清空明细缓存，强制重新拉取
         synchronized(cacheLock) {
@@ -86,7 +115,22 @@ class DouyinWebDataSource(
             discovered.forEach { (id, snapshot) ->
                 val old = cache[id]
                 if (old != null) {
-                    cache[id] = old.copy(snapshot = snapshot, lastSeenAt = now)
+                    // 已确认有福袋信号的旧快照优先，避免关键词候选覆盖掉已有信号
+                    val merged = if (old.snapshot.signalKnown && !snapshot.signalKnown) {
+                        old.snapshot.copy(
+                            title = snapshot.title,
+                            anchorName = snapshot.anchorName,
+                            avatarUrl = snapshot.avatarUrl ?: old.snapshot.avatarUrl,
+                            fansCount = if (snapshot.fansCount > 0) snapshot.fansCount else old.snapshot.fansCount,
+                            onlineCount = if (snapshot.onlineCount > 0) snapshot.onlineCount else old.snapshot.onlineCount,
+                            isEcommerce = old.snapshot.isEcommerce || snapshot.isEcommerce,
+                        )
+                    } else {
+                        snapshot.copy(
+                            signalKnown = old.snapshot.signalKnown || snapshot.signalKnown,
+                        )
+                    }
+                    cache[id] = old.copy(snapshot = merged, lastSeenAt = now)
                 } else {
                     cache[id] = CachedRoom(snapshot = snapshot, lastSeenAt = now)
                 }
@@ -109,11 +153,13 @@ class DouyinWebDataSource(
                     val snapshot = cached.snapshot
                     val inFeed = discovered.containsKey(snapshot.roomId)
                     // 登录态下：缓存房间按需重试/刷新明细（至少间隔 DETAIL_REFRESH_MS）；
-                    // 未登录时只对 Feed 当轮发现的房间请求明细，避免无意义的高频请求
+                    // 未登录时只对当轮发现的房间请求明细，避免无意义的高频请求
                     val staleForLogin = cookie.isNotEmpty() &&
                         now - cached.lastAttemptAt > DETAIL_REFRESH_MS &&
                         (cached.detail == null || now - cached.detailAt > DETAIL_REFRESH_MS)
-                    val shouldFetch = inFeed || staleForLogin
+                    val needsVerify = !snapshot.signalKnown &&
+                        (cached.detail == null || cached.detail?.status != BagStatus.ONGOING)
+                    val shouldFetch = inFeed || staleForLogin || needsVerify
                     var fetched: LuckyBag? = null
                     if (shouldFetch) {
                         fetched = runCatching { fetchLotteryBag(snapshot, now, cookie) }.getOrNull()
@@ -127,15 +173,26 @@ class DouyinWebDataSource(
                             bag
                         }
                     }
-                    val resolved = fetched ?: cachedBag ?: unknownDetailBag(snapshot, now)
-                    BuiltRoom(
-                        snapshot = snapshot,
-                        bag = resolved,
-                        freshDetail = fetched != null,
-                        attempted = shouldFetch,
-                    )
+                    val resolved = fetched ?: cachedBag
+                    if (resolved == null) {
+                        // 关键词搜索候选未复核到有效福袋明细：不展示，避免虚假结果
+                        if (!snapshot.signalKnown) return@async null
+                        BuiltRoom(
+                            snapshot = snapshot,
+                            bag = unknownDetailBag(snapshot, now),
+                            freshDetail = false,
+                            attempted = shouldFetch,
+                        )
+                    } else {
+                        BuiltRoom(
+                            snapshot = snapshot,
+                            bag = resolved,
+                            freshDetail = fetched != null,
+                            attempted = shouldFetch,
+                        )
+                    }
                 }
-            }.awaitAll()
+            }.awaitAll().filterNotNull()
         }
 
         val result = ArrayList<LiveRoom>(built.size)
@@ -149,9 +206,13 @@ class DouyinWebDataSource(
                     if (item.freshDetail && bag.detailAvailable) {
                         entry.detail = bag
                         entry.detailAt = now
+                        // 通过 lottery_info 复核成功的搜索候选，升级为已确认房间
+                        if (!entry.snapshot.signalKnown) {
+                            entry.snapshot = entry.snapshot.copy(signalKnown = true)
+                        }
                     }
                 }
-                // 已开奖超过保留时间、且本轮 Feed 不再出现的房间移除，避免列表残留过期房间
+                // 已开奖超过保留时间、且本轮未再出现的房间移除，避免列表残留过期房间
                 val drawnExpired = bag.detailAvailable && bag.status == BagStatus.DRAWN &&
                     bag.endTimeMillis > 0 && now - bag.endTimeMillis > DRAWN_KEEP_MS &&
                     !discovered.containsKey(snapshot.roomId)
@@ -174,7 +235,7 @@ class DouyinWebDataSource(
             (0 until rounds).toList().chunked(batchSize.coerceAtLeast(1)).forEach { chunk ->
                 chunk.map {
                     async {
-                        runCatching { getJson(feedUrl(), REFERER_HOME, cookie) }.getOrNull()
+                        runCatching { getBody(feedUrl(), REFERER_HOME, cookie) }.getOrNull()
                     }
                 }.awaitAll().forEach { body ->
                     if (body == null) return@forEach
@@ -187,6 +248,42 @@ class DouyinWebDataSource(
         }
         if (!anyFeedOk) throw IOException("抖音直播 Feed 请求失败")
         return snapshots
+    }
+
+    /** 抓取内容分区页（带内存缓存），解析其中正在发福袋的直播间 */
+    private suspend fun fetchCategorySnapshots(now: Long, cookie: String): List<RoomSnapshot> {
+        if (categorySnapshots.isNotEmpty() && now - categoryFetchedAt < CATEGORY_DISCOVERY_TTL_MS) {
+            return categorySnapshots
+        }
+        val fetched = LinkedHashMap<String, RoomSnapshot>()
+        var anyOk = false
+        coroutineScope {
+            CATEGORY_IDS.chunked(batchSize.coerceAtLeast(1)).forEach { chunk ->
+                chunk.map { id ->
+                    async {
+                        runCatching { getBody(categoryUrl(id), REFERER_HOME, cookie) }.getOrNull()
+                    }
+                }.awaitAll().forEach { html ->
+                    if (html == null) return@forEach
+                    anyOk = true
+                    parseCategoryPage(html).forEach { snapshot ->
+                        fetched.putIfAbsent(snapshot.roomId, snapshot)
+                    }
+                }
+            }
+        }
+        if (anyOk) {
+            categorySnapshots = fetched.values.toList()
+            categoryFetchedAt = now
+        }
+        return categorySnapshots
+    }
+
+    /** 登录态下按关键词搜索直播间（带 a_bogus 签名），解析搜索结果中的房间 */
+    private suspend fun searchSnapshots(keyword: String, now: Long, cookie: String): List<RoomSnapshot> {
+        val signedUrl = ABogus.signUrl(searchUrl(keyword), cookie, userAgent)
+        val body = runCatching { getBody(signedUrl, REFERER_WWW, cookie) }.getOrNull() ?: return emptyList()
+        return parseSearchRooms(body, now)
     }
 
     private fun buildLiveRoom(snapshot: RoomSnapshot, bag: LuckyBag): LiveRoom {
@@ -212,7 +309,7 @@ class DouyinWebDataSource(
     private fun fetchLotteryBag(snapshot: RoomSnapshot, now: Long, cookie: String): LuckyBag? {
         val referer = "$REFERER_HOME${snapshot.webRid}"
         val signedUrl = ABogus.signUrl(lotteryUrl(snapshot.roomId), cookie, userAgent)
-        val body = runCatching { getJson(signedUrl, referer, cookie) }.getOrNull() ?: return null
+        val body = runCatching { getBody(signedUrl, referer, cookie) }.getOrNull() ?: return null
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
         if (root.optInt("status_code", 0) != 0) return null
         val data = root.optJSONObject("data") ?: return null
@@ -223,7 +320,7 @@ class DouyinWebDataSource(
 
     private fun unknownDetailBag(snapshot: RoomSnapshot, now: Long): LuckyBag = LuckyBag(
         id = "dy-${snapshot.roomId}-signal",
-        prizeName = "福袋进行中",
+        prizeName = if (snapshot.isEcommerce) "超级福袋进行中" else "福袋进行中",
         prizeDesc = "奖品与倒计时需进入直播间查看",
         category = PrizeCategory.OTHER,
         totalCount = 0,
@@ -234,9 +331,11 @@ class DouyinWebDataSource(
         status = BagStatus.ONGOING,
         winners = emptyList(),
         detailAvailable = false,
+        // 电商直播间使用超级福袋替代实物福袋；无明细时依旧给出类型标记
+        isSuper = snapshot.isEcommerce,
     )
 
-    private fun getJson(url: String, referer: String, cookie: String): String {
+    private fun getBody(url: String, referer: String, cookie: String): String {
         var lastError: Exception? = null
         repeat(2) { attempt ->
             try {
@@ -273,6 +372,20 @@ class DouyinWebDataSource(
         "&custom_count=20&action=load_more&action_type=loadmore" +
         "&enter_source=web_homepage_hot_web_live_card&source_key=web_homepage_hot_web_live_card"
 
+    private fun categoryUrl(categoryId: String): String = "$REFERER_HOME" + "categorynew/$categoryId"
+
+    private fun searchUrl(keyword: String): String {
+        val kw = URLEncoder.encode(keyword, "UTF-8").replace("+", "%20")
+        return "https://www.douyin.com/aweme/v1/web/live/search/?device_platform=webapp&aid=6383" +
+            "&channel=channel_pc_web&search_channel=aweme_live_search&enable_history=1&keyword=$kw" +
+            "&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=" +
+            "&offset=0&count=20&need_filter_settings=1&pc_client_type=1&version_code=170400&version_name=17.4.0" +
+            "&cookie_enabled=true&screen_width=2560&screen_height=1440&browser_language=zh-CN" +
+            "&browser_platform=Win32&browser_name=Chrome&browser_version=131.0.0.0&browser_online=true" +
+            "&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10" +
+            "&cpu_core_num=8&device_memory=8&platform=PC"
+    }
+
     private fun lotteryUrl(roomId: String): String = "$REFERER_HOME" +
         "webcast/lottery/melon/lottery_info/?aid=6383&app_name=douyin_web&live_id=1" +
         "&device_platform=web&language=zh-CN&enter_from=web_live&cookie_enabled=true" +
@@ -281,23 +394,28 @@ class DouyinWebDataSource(
 
     companion object {
         private const val REFERER_HOME = "https://live.douyin.com/"
+        private const val REFERER_WWW = "https://www.douyin.com/"
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-        /** 发现的房间在内存中保留多久（未再出现在 Feed 中时） */
+        /** 发现的房间在内存中保留多久（未再出现在任何发现渠道中时） */
         private const val CACHE_TTL_MS = 15 * 60 * 1000L
-        private const val MAX_ROOMS = 40
-        private const val DETAIL_REFRESH_MS = 90 * 1000L
+        private const val MAX_ROOMS = 80
+        private const val DETAIL_REFRESH_MS = 120 * 1000L
         private const val DRAWN_KEEP_MS = 2 * 60 * 1000L
+
+        /** 内容分区页抓取结果缓存时间 */
+        private const val CATEGORY_DISCOVERY_TTL_MS = 15 * 60 * 1000L
+        internal val CATEGORY_IDS = listOf("4_101", "4_102", "4_103", "4_104", "4_105", "4_106", "4_107", "4_108")
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(16, TimeUnit.SECONDS)
             .build()
 
-        /** Feed 中一个带进行中福袋的直播间快照 */
+        /** 一个带进行中福袋的直播间快照 */
         internal data class RoomSnapshot(
             val roomId: String,
             val webRid: String,
@@ -307,6 +425,10 @@ class DouyinWebDataSource(
             val avatarUrl: String?,
             val fansCount: Long,
             val onlineCount: Long,
+            /** 是否电商（带货）直播间：用于识别超级福袋 */
+            val isEcommerce: Boolean = false,
+            /** 是否已由接口确认“正在发福袋”；关键词搜索候选为 false，需明细复核 */
+            val signalKnown: Boolean = true,
         )
 
         /** 解析 Feed JSON，仅返回 `has_ongoing_lottery` 为真的直播间 */
@@ -320,33 +442,187 @@ class DouyinWebDataSource(
                 val benefit = room.optJSONObject("others")
                     ?.optJSONObject("web_enter_benefit_point_data")
                 if (!truthy(benefit?.opt("has_ongoing_lottery"))) continue
-
-                val roomId = room.optString("id_str").takeIf { it.matches(Regex("\\d+")) }
-                    ?: room.optLong("id").takeIf { it > 0 }?.toString()
-                    ?: continue
-                val owner = room.optJSONObject("owner") ?: continue
-                val webRid = owner.optString("web_rid").takeIf { it.matches(Regex("\\d+")) } ?: continue
-                val online = room.optLong("user_count", 0L).takeIf { it > 0 }
-                    ?: parseCount(room.optJSONObject("stats")?.optString("user_count_str"))
-                val fans = owner.optJSONObject("follow_info")?.optLong("follower_count", 0L)
-                    ?.takeIf { it > 0 }
-                    ?: parseCount(owner.optJSONObject("follow_info")?.optString("follower_count_str"))
-                result.add(
-                    RoomSnapshot(
-                        roomId = roomId,
-                        webRid = webRid,
-                        title = room.optString("title").trim().ifEmpty { "抖音直播间" },
-                        anchorName = owner.optString("nickname").trim().ifEmpty { "抖音主播" },
-                        anchorId = owner.optString("display_id")
-                            .ifEmpty { owner.optString("short_id") }
-                            .ifEmpty { owner.optString("id_str") },
-                        avatarUrl = firstAvatarUrl(owner),
-                        fansCount = fans,
-                        onlineCount = online,
-                    )
-                )
+                snapshotFromRoom(room, webRidOverride = null)?.let { result.add(it) }
             }
             return result
+        }
+
+        /**
+         * 解析直播分区页（categorynew）内嵌 SSR 数据，返回其中正在发福袋的直播间。
+         * 页面数据位于 `self.__pace_f.push([1,"..."])` 的 JS 字符串中，需要先反转义再解析。
+         */
+        internal fun parseCategoryPage(html: String): List<RoomSnapshot> {
+            val result = LinkedHashMap<String, RoomSnapshot>()
+            val prefix = "self.__pace_f.push([1,\""
+            var searchFrom = 0
+            while (true) {
+                val idx = html.indexOf(prefix, searchFrom)
+                if (idx < 0) break
+                val start = idx + prefix.length
+                // 手工扫描 JS 字符串直到未转义的结束引号（避免大文本正则回溯导致 StackOverflow）
+                var i = start
+                while (i < html.length) {
+                    val c = html[i]
+                    if (c == '\\') {
+                        i += 2
+                        continue
+                    }
+                    if (c == '"') break
+                    i++
+                }
+                if (i >= html.length) break
+                val raw = html.substring(start, i)
+                searchFrom = i + 1
+                if (!raw.contains("roomsData")) continue
+                val decoded = runCatching {
+                    JSONTokener("\"" + raw + "\"").nextValue() as? String
+                }.getOrNull() ?: continue
+                val body = extractFirstJsonObject(decoded) ?: continue
+                val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
+                val items = root.optJSONObject("roomsData")?.optJSONArray("data") ?: continue
+                for (j in 0 until items.length()) {
+                    val item = items.optJSONObject(j) ?: continue
+                    val room = item.optJSONObject("room") ?: continue
+                    val benefit = room.optJSONObject("others")
+                        ?.optJSONObject("web_enter_benefit_point_data")
+                    if (!truthy(benefit?.opt("has_ongoing_lottery"))) continue
+                    val webRid = item.optString("web_rid").takeIf { it.matches(DIGITS) }
+                        ?: item.optString("uniq_id").takeIf { it.matches(DIGITS) }
+                    val snapshot = snapshotFromRoom(room, webRidOverride = webRid) ?: continue
+                    result.putIfAbsent(snapshot.roomId, snapshot)
+                }
+            }
+            return result.values.toList()
+        }
+
+        /**
+         * 解析直播间搜索接口返回的 JSON。
+         * 搜索接口结构可能随版本变化，这里递归遍历所有 JSON 节点，
+         * 兼容 `{room:{...}, web_rid:...}`、`data[].data` 等布局；
+         * 搜索结果中无福袋信号的房间标记 `signalKnown = false`，后续用 lottery_info 复核。
+         */
+        internal fun parseSearchRooms(json: String, now: Long): List<RoomSnapshot> {
+            val root = runCatching { JSONObject(json) }.getOrNull() ?: return emptyList()
+            if (root.optInt("status_code", 0) != 0) return emptyList()
+            val result = LinkedHashMap<String, RoomSnapshot>()
+            val seen = HashSet<JSONObject>()
+
+            fun visit(obj: JSONObject, parentWebRid: String?) {
+                if (!seen.add(obj)) return
+                val wrapperRoom = obj.optJSONObject("room")
+                if (wrapperRoom != null) {
+                    val webRid = obj.optString("web_rid").takeIf { it.matches(DIGITS) }
+                        ?: obj.optString("uniq_id").takeIf { it.matches(DIGITS) }
+                        ?: parentWebRid
+                    snapshotFromRoom(wrapperRoom, webRidOverride = webRid)?.let { snapshot ->
+                        if (snapshot.signalKnown) result[snapshot.roomId] = snapshot
+                        else result.putIfAbsent(snapshot.roomId, snapshot)
+                    }
+                }
+                if (obj.has("id_str") && obj.optJSONObject("owner") != null) {
+                    snapshotFromRoom(obj, webRidOverride = parentWebRid)?.let { snapshot ->
+                        if (snapshot.signalKnown) result[snapshot.roomId] = snapshot
+                        else result.putIfAbsent(snapshot.roomId, snapshot)
+                    }
+                }
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    when (val value = obj.opt(key)) {
+                        is JSONObject -> visit(value, parentWebRid)
+                        is JSONArray -> {
+                            for (i in 0 until value.length()) {
+                                val child = value.optJSONObject(i)
+                                if (child != null) visit(child, parentWebRid)
+                            }
+                        }
+                        is String -> {
+                            // 部分布局把房间数据以字符串形式放在 rawdata 等字段中
+                            if (value.length > 40 && value.startsWith("{") &&
+                                (key.contains("rawdata", true) || key.contains("room", true) ||
+                                    key.contains("live", true))
+                            ) {
+                                runCatching { JSONObject(value) }.getOrNull()?.let { visit(it, parentWebRid) }
+                            }
+                        }
+                    }
+                }
+            }
+            visit(root, null)
+            return result.values.toList()
+        }
+
+        /** 从房间 JSON 对象提取直播间快照；无进行中福袋信号时返回 signalKnown=false 的候选 */
+        private fun snapshotFromRoom(room: JSONObject, webRidOverride: String?): RoomSnapshot? {
+            val roomId = room.optString("id_str").takeIf { it.matches(DIGITS) }
+                ?: room.optLong("id", 0L).takeIf { it > 0 }?.toString()
+                ?: return null
+            val owner = room.optJSONObject("owner")
+                ?: room.optJSONObject("owner_user")
+                ?: room.optJSONObject("anchor")
+                ?: return null
+            val webRid = webRidOverride?.takeIf { it.matches(DIGITS) }
+                ?: owner.optString("web_rid").takeIf { it.matches(DIGITS) }
+                // 缺省时退回房间号，保证至少能通过深链进入直播间
+                ?: roomId
+            val benefit = room.optJSONObject("others")
+                ?.optJSONObject("web_enter_benefit_point_data")
+            if (benefit != null && !truthy(benefit.opt("has_ongoing_lottery"))) return null
+            val online = room.optLong("user_count", 0L).takeIf { it > 0 }
+                ?: parseCount(room.optJSONObject("stats")?.optString("user_count_str")).takeIf { it > 0 }
+                ?: parseCount(room.optJSONObject("room_view_stats")?.optString("display_value")).takeIf { it > 0 }
+                ?: 0L
+            val fans = owner.optJSONObject("follow_info")?.optLong("follower_count", 0L)
+                ?.takeIf { it > 0 }
+                ?: parseCount(owner.optJSONObject("follow_info")?.optString("follower_count_str")).takeIf { it > 0 }
+                ?: 0L
+            // 注意：普通直播间也会带默认 ecom_data，不能用 ecom_data 是否存在判断电商直播
+            val ecommerce = truthy(room.opt("has_commerce_goods")) ||
+                truthy(room.opt("sell_goods")) ||
+                truthy(room.optJSONObject("room_cart")?.opt("contain_cart"))
+            return RoomSnapshot(
+                roomId = roomId,
+                webRid = webRid,
+                title = room.optString("title").trim().ifEmpty { "抖音直播间" },
+                anchorName = owner.optString("nickname").trim().ifEmpty { "抖音主播" },
+                anchorId = owner.optString("display_id")
+                    .ifEmpty { owner.optString("short_id") }
+                    .ifEmpty { owner.optString("id_str") },
+                avatarUrl = firstAvatarUrl(owner),
+                fansCount = fans,
+                onlineCount = online,
+                isEcommerce = ecommerce,
+                signalKnown = benefit != null,
+            )
+        }
+
+        /** 从文本中提取第一个完整且括号配对的 JSON 对象字符串 */
+        private fun extractFirstJsonObject(text: String): String? {
+            val start = text.indexOf('{')
+            if (start < 0) return null
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (i in start until text.length) {
+                val c = text[i]
+                if (inString) {
+                    when {
+                        escaped -> escaped = false
+                        c == '\\' -> escaped = true
+                        c == '"' -> inString = false
+                    }
+                } else {
+                    when (c) {
+                        '"' -> inString = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) return text.substring(start, i + 1)
+                        }
+                    }
+                }
+            }
+            return null
         }
 
         /** 解析 lottery_info 为 LuckyBag（未返回有效明细时返回 null） */
@@ -381,11 +657,13 @@ class DouyinWebDataSource(
                 .ifEmpty { info.optLong("lottery_id", 0L).takeIf { it > 0 }?.toString().orEmpty() }
                 .ifEmpty { "${snapshot.roomId}-$drawSeconds" }
             val winners = parseWinners(info, prizeName, drawMillis)
+            val category = classifyPrize(prizeName + " " + prizeDesc)
+            val isSuper = detectSuperBag(info, snapshot, prizeName, prizeDesc, category)
             return LuckyBag(
                 id = "dy-${snapshot.roomId}-$lotteryId",
                 prizeName = prizeName,
                 prizeDesc = desc,
-                category = classifyPrize(prizeName + " " + prizeDesc),
+                category = category,
                 totalCount = totalCount,
                 participants = participants,
                 startTimeMillis = startMillis,
@@ -394,7 +672,51 @@ class DouyinWebDataSource(
                 status = if (drawMillis > now) BagStatus.ONGOING else BagStatus.DRAWN,
                 winners = winners,
                 detailAvailable = true,
+                isSuper = isSuper,
             )
+        }
+
+        /**
+         * 判断是否为超级福袋：
+         * 1. 接口返回中带 super 相关标记且为真；
+         * 2. 奖品名称/描述/直播间标题明确出现“超级福袋”；
+         * 3. 电商（带货）直播间内的福袋：平台规则下电商直播使用“超级福袋”替代实物福袋。
+         */
+        internal fun detectSuperBag(
+            info: JSONObject,
+            snapshot: RoomSnapshot,
+            prizeName: String,
+            prizeDesc: String,
+            category: PrizeCategory = PrizeCategory.OTHER,
+        ): Boolean {
+            val text = "$prizeName $prizeDesc ${snapshot.title}"
+            if (text.contains("超级福袋")) return true
+            if (hasTruthySuperFlag(info)) return true
+            if (snapshot.isEcommerce) return true
+            return false
+        }
+
+        /** 递归检查 JSON 中是否存在为真的 super*lottery/bag/prize 标记 */
+        private fun hasTruthySuperFlag(obj: JSONObject): Boolean {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val lower = key.lowercase()
+                val value = obj.opt(key)
+                val looksSuper = lower.contains("super") &&
+                    (lower.contains("lottery") || lower.contains("bag") ||
+                        lower.contains("lucky") || lower.contains("prize") ||
+                        lower.contains("fudai") || lower == "is_super")
+                if (looksSuper && truthy(value)) return true
+                if (value is JSONObject && hasTruthySuperFlag(value)) return true
+                if (value is JSONArray) {
+                    for (i in 0 until value.length()) {
+                        val child = value.optJSONObject(i)
+                        if (child != null && hasTruthySuperFlag(child)) return true
+                    }
+                }
+            }
+            return false
         }
 
         /** 部分接口版本会在 lottery_info 内返回中奖用户列表，存在则解析（不存在返回空） */
@@ -506,5 +828,7 @@ class DouyinWebDataSource(
             val number = Regex("\\d+(\\.\\d+)?").find(raw)?.value?.toDoubleOrNull() ?: return 0L
             return (number * multiplier).toLong()
         }
+
+        private val DIGITS = Regex("\\d+")
     }
 }

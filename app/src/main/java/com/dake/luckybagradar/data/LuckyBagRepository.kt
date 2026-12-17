@@ -69,11 +69,15 @@ class LuckyBagRepository(
         pollJob = null
     }
 
-    suspend fun refresh() {
+    /**
+     * 刷新直播间数据。
+     * @param keyword 非空时同时按关键词定向搜索（登录态下生效，切换分类/超级福袋时传入）
+     */
+    suspend fun refresh(keyword: String? = null) {
         if (!refreshMutex.tryLock()) return
         try {
             _isRefreshing.value = true
-            val remote = runCatching { remoteSource.fetchRooms() }.getOrNull()
+            val remote = runCatching { remoteSource.fetchRooms(keyword) }.getOrNull()
             if (!remote.isNullOrEmpty()) {
                 hasLoadedRemote = !remoteIsDemo
                 _isDemoData.value = remoteIsDemo
@@ -83,7 +87,7 @@ class LuckyBagRepository(
             } else {
                 // 首次加载失败：回退到演示数据，保证界面始终可用
                 _isDemoData.value = true
-                _rooms.value = fallbackSource.fetchRooms()
+                _rooms.value = fallbackSource.fetchRooms(keyword)
             }
         } finally {
             _isRefreshing.value = false

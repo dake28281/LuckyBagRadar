@@ -11,10 +11,13 @@ import com.dake.luckybagradar.data.DouyinSessionStore
 import com.dake.luckybagradar.data.LiveRoom
 import com.dake.luckybagradar.data.LuckyBagRepository
 import com.dake.luckybagradar.data.PrizeCategory
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -30,11 +33,22 @@ data class HomeUiState(
     val loading: Boolean = true,
     val rooms: List<LiveRoom> = emptyList(),
     val selectedCategory: PrizeCategory? = null,
+    /** 是否只查看超级福袋 */
+    val superOnly: Boolean = false,
     val ongoingBagCount: Int = 0,
     val sort: RoomSort = RoomSort.SOONEST,
     val isRefreshing: Boolean = false,
     val isDemoData: Boolean = true,
     val isLoggedIn: Boolean = false,
+    /** 未登录时按分类筛选的提示（登录后可实时搜索抖音对应分类直播间） */
+    val searchHint: String? = null,
+)
+
+private data class HomeFilter(
+    val category: PrizeCategory?,
+    val superOnly: Boolean,
+    val sort: RoomSort,
+    val cookie: String,
 )
 
 class HomeViewModel(
@@ -43,10 +57,12 @@ class HomeViewModel(
 ) : ViewModel() {
 
     private val selectedCategory = MutableStateFlow<PrizeCategory?>(null)
+    private val superOnly = MutableStateFlow(false)
     private val sort = MutableStateFlow(RoomSort.SOONEST)
+    private var searchJob: Job? = null
 
-    private val filters = combine(selectedCategory, sort, sessionStore.cookie) { category, sortMode, cookie ->
-        Triple(category, sortMode, cookie)
+    private val filters = combine(selectedCategory, superOnly, sort, sessionStore.cookie) { category, superMode, sortMode, cookie ->
+        HomeFilter(category, superMode, sortMode, cookie)
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
@@ -55,29 +71,70 @@ class HomeViewModel(
         repository.isDemoData,
         filters,
     ) { rooms, refreshing, demo, filter ->
-        val (category, sortMode, cookie) = filter
+        val (category, superMode, sortMode, cookie) = filter
         val visible = rooms
-            .filter { room -> category == null || room.hasCategory(category) }
+            .filter { room ->
+                when {
+                    superMode -> room.luckyBags.any { it.isSuper }
+                    category != null -> room.hasCategory(category)
+                    else -> true
+                }
+            }
             .sortedWith(roomComparator(sortMode))
         val ongoingBags = visible.sumOf { room ->
             room.luckyBags.count { bag ->
-                bag.status == BagStatus.ONGOING && (category == null || bag.category == category)
+                bag.status == BagStatus.ONGOING && when {
+                    superMode -> bag.isSuper
+                    category != null -> bag.category == category
+                    else -> true
+                }
             }
         }
+        val loggedIn = DouyinSessionStore.isLoggedInCookie(cookie)
         HomeUiState(
             loading = rooms.isEmpty(),
             rooms = visible,
             selectedCategory = category,
+            superOnly = superMode,
             ongoingBagCount = ongoingBags,
             sort = sortMode,
             isRefreshing = refreshing,
             isDemoData = demo,
-            isLoggedIn = DouyinSessionStore.isLoggedInCookie(cookie),
+            isLoggedIn = loggedIn,
+            searchHint = if (!demo && !loggedIn && (category != null || superMode)) {
+                "登录后可实时搜索抖音「${if (superMode) "超级福袋" else category?.label.orEmpty()}」直播间，当前仅筛选已发现结果"
+            } else null,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
 
+    init {
+        // 登录成功后若已选中分类/超级福袋，自动按当前分类补一次定向搜索
+        viewModelScope.launch {
+            sessionStore.cookie.drop(1).collect { cookie ->
+                val keyword = currentKeyword()
+                if (keyword != null && DouyinSessionStore.isLoggedInCookie(cookie) &&
+                    !repository.isDemoData.value
+                ) {
+                    delay(600)
+                    while (repository.isRefreshing.value) delay(300)
+                    repository.refresh(keyword)
+                }
+            }
+        }
+    }
+
+    /** 选择奖品分类：更新筛选并立即按该分类关键词搜寻相关福袋直播间 */
     fun selectCategory(category: PrizeCategory?) {
+        if (category != null) superOnly.value = false
         selectedCategory.value = category
+        triggerSearch(currentKeyword())
+    }
+
+    /** 选择“超级福袋”：只展示超级福袋，并按“超级福袋”关键词搜寻 */
+    fun selectSuperFilter() {
+        selectedCategory.value = null
+        superOnly.value = true
+        triggerSearch(SUPER_KEYWORD)
     }
 
     fun selectSort(sortMode: RoomSort) {
@@ -85,7 +142,27 @@ class HomeViewModel(
     }
 
     fun refresh() {
-        viewModelScope.launch { repository.refresh() }
+        val keyword = if (DouyinSessionStore.isLoggedInCookie(sessionStore.cookie.value)) currentKeyword() else null
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch { repository.refresh(keyword) }
+    }
+
+    private fun currentKeyword(): String? = when {
+        superOnly.value -> SUPER_KEYWORD
+        selectedCategory.value != null -> selectedCategory.value?.searchKeyword
+        else -> null
+    }
+
+    /** 切换分类后重新搜索；真实数据仅在已登录时发起关键词搜索，未登录仅做本地筛选 */
+    private fun triggerSearch(keyword: String?) {
+        if (keyword == null) return
+        if (repository.isDemoData.value) return
+        val loggedIn = DouyinSessionStore.isLoggedInCookie(sessionStore.cookie.value)
+        if (!loggedIn) return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            repository.refresh(keyword)
+        }
     }
 
     private fun roomComparator(sortMode: RoomSort): Comparator<LiveRoom> {
@@ -101,6 +178,8 @@ class HomeViewModel(
     }
 
     companion object {
+        const val SUPER_KEYWORD = "超级福袋"
+
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as LuckyBagApp

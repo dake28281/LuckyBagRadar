@@ -2,7 +2,7 @@
 
 一款用来**搜寻抖音直播间正在进行中的福袋抽奖**的 Android App。首页聚合展示带福袋的直播间，点进详情页可以看福袋奖品分类、开奖倒计时、当前参与人数、中奖名单，并一键跳转抖音直播间观看/参与。
 
-> 默认使用**抖音直播网页端实时数据**：实时扫描正在发福袋的直播间，展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；接口不可用时自动回退到内置演示数据。
+> 默认使用**抖音直播网页端实时数据**：通过「推荐 Feed + 8 个内容分区页 + 登录态关键词搜索」多路搜寻正在发福袋的直播间，支持**超级福袋**筛选，切换奖品分类后会按该分类关键词重新搜索相关直播间；展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；接口不可用时自动回退到内置演示数据。
 
 > 技术栈：Kotlin + Jetpack Compose（Material 3）+ Navigation Compose + Coroutines/StateFlow，minSdk 26 / targetSdk 35，单 Activity 纯 Compose 架构。
 
@@ -13,9 +13,9 @@
 
 ## 界面截图
 
-| 首页（直播间列表） | 分类筛选 | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
-| --- | --- | --- | --- |
-| <img src="docs/screenshots/01_home.png" width="240"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="240"/> | <img src="docs/screenshots/03_detail_top.png" width="240"/> | <img src="docs/screenshots/04_detail_winners.png" width="240"/> |
+| 首页（直播间列表） | 分类筛选 | 超级福袋筛选 | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
+| --- | --- | --- | --- | --- |
+| <img src="docs/screenshots/01_home.png" width="200"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="200"/> | <img src="docs/screenshots/05_home_super_filter.png" width="200"/> | <img src="docs/screenshots/03_detail_top.png" width="200"/> | <img src="docs/screenshots/04_detail_winners.png" width="200"/> |
 
 真实数据模式（顶部为「实时数据」徽标）：
 
@@ -34,7 +34,8 @@
 | 1. 主页面显示直播间列表 | `ui/home/HomeScreen.kt` | LazyColumn 卡片列表，支持「即将开奖 / 人气优先」排序，含「即将开奖」置顶逻辑 |
 | 2. 标题、主播昵称、头像、粉丝数、在线人数 | `HomeScreen.kt` 的 `RoomCard`、`DetailScreen.kt` 的 `RoomHeader` | 头像为按种子生成的渐变头像 + 昵称首字，带「直播中」角标；数字自动格式化为 `8.2万` / `1,286` |
 | 3. 点击直播间展开详情页，可进入直播间观看 | `ui/detail/DetailScreen.kt`、`util/DouyinNavigator.kt` | 已安装抖音优先走 `snssdk1128://live?room_id=xxx` 深链唤起，否则用浏览器打开 `https://live.douyin.com/{webRid}`，都失败时自动复制链接；另提供「复制直播间链接」按钮 |
-| 4. 福袋奖品分类筛选 | `ui/components/Components.kt` 的 `CategoryFilterRow` | 首页按分类过滤直播间，详情页按分类过滤该直播间的福袋；8 个奖品分类：手机数码 / 美妆护肤 / 美食生鲜 / 服饰鞋包 / 虚拟卡券 / 游戏周边 / 现金红包 / 家居百货 |
+| 4. 福袋奖品分类筛选 | `ui/components/Components.kt` 的 `CategoryFilterRow` | 首页按分类过滤直播间，切换分类后（已登录）自动按该分类关键词重新搜索抖音直播间；详情页按分类过滤该直播间的福袋；8 个奖品分类：手机数码 / 美妆护肤 / 美食生鲜 / 服饰鞋包 / 虚拟卡券 / 游戏周边 / 现金红包 / 家居百货 |
+| 4.1 超级福袋搜寻 | `HomeViewModel.selectSuperFilter`、`DouyinWebDataSource.detectSuperBag` | 分类条新增「⚡ 超级福袋」筛选：展示带超级福袋的直播间并显示金色角标；已登录时用“超级福袋”关键词定向搜索；识别依据为接口 super 标记、奖品/标题文本（“超级福袋”）或电商直播间福袋 |
 | 5. 福袋倒计时 | `OngoingPanel`、`CountdownPill` | 每秒刷新，列表页显示最近一个福袋的倒计时胶囊，详情页大号等宽数字；≤60 秒变红提醒；归零后自动切换为「已开奖」 |
 | 7. 福袋当前参与人数 | `OngoingPanel` / `DrawnPanel` | 每秒模拟增长（演示数据），同时展示中奖率与抽取人数 |
 | 8. 福袋中奖名单 | `WinnersSection` | 已开奖福袋展示中奖用户（脱敏昵称 + 头像 + 奖品）；进行中的福袋显示「开奖后公布」及抽取规则 |
@@ -103,10 +104,12 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 
 不依赖任何第三方服务，直接请求抖音直播网页端（`live.douyin.com`）：
 
-1. **发现福袋直播间**：并行分批拉取 `GET https://live.douyin.com/webcast/feed/`（每轮 20 个直播间，默认 **16 轮**去重合并），
-   仅保留 `others.web_enter_benefit_point_data.has_ongoing_lottery == true` 的直播间。
+1. **多路搜寻福袋直播间（规则已升级）**：
+   - **推荐 Feed**：并行拉取 `GET https://live.douyin.com/webcast/feed/`（默认 2 轮去重合并），筛选 `has_ongoing_lottery == true` 的直播间；
+   - **内容分区页**：抓取 `https://live.douyin.com/categorynew/{分区}`（聊天 / 音乐 / 游戏 / 二次元 / 舞蹈 / 文化 / 生活 / 运动 共 8 个分区）的 SSR 内嵌房间数据，解析其中正在发福袋的直播间，页面结果缓存 15 分钟以节省流量；
+   - **关键词定向搜索**：登录态下请求 `https://www.douyin.com/aweme/v1/web/live/search/`（带 `a_bogus` 签名）。切换奖品分类时按对应关键词（如“美妆 福袋”“手机 福袋”）搜索，选择「超级福袋」时按“超级福袋”搜索；搜索结果中没有福袋信号的房间会再用 `lottery_info` 复核，确认正在进行才展示。
    房间标题、主播昵称、抖音号、头像、粉丝数、在线人数均为接口返回的真实字段。
-2. **房间缓存**：本轮未出现的已发现房间会在内存中保留 15 分钟（最多 40 个），配合每 60 秒的自动刷新，
+2. **房间缓存**：本轮未出现的已发现房间会在内存中保留 15 分钟（最多 80 个），配合每 60 秒的自动刷新，
    列表会持续累积更多正在进行福袋的直播间，避免一次扫描漏掉的房间立刻消失。
 3. **福袋明细（需要登录态 + 签名）**：对带福袋的房间调用 `GET https://live.douyin.com/webcast/lottery/melon/lottery_info/`：
    - 请求携带 App 内登录后保存的**登录态 Cookie**；
@@ -142,11 +145,12 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 
 - `homeScreen`：首页列表
 - `homeFilteredByBeautyCategory`：点击「美妆护肤」分类后的筛选结果
+- `homeFilteredBySuperBag`：点击「⚡ 超级福袋」后的筛选结果（含金色角标）
 - `detailScreen`：直播间详情页顶部、滚动后的已开奖福袋与中奖名单
 
 - `ScreenshotTest`：演示数据模式界面（首页、筛选、详情）
 - `RealDataScreenshotTest`：真实数据模式界面（实时首页、福袋信号详情、完整明细详情）
-- `DouyinWebDataSourceTest`：Feed 过滤、福袋 JSON/中奖名单解析、奖品分类与计数解析的单元测试
+- `DouyinWebDataSourceTest`：Feed 过滤、分区页 SSR 解析、搜索接口解析、超级福袋识别、福袋 JSON/中奖名单解析、奖品分类与计数解析的单元测试
 - `ABogusTest`：a_bogus 签名算法确定性向量测试（SM3 / 签名结果与参考实现逐字节一致）
 - `DouyinSessionStoreTest`：登录态判断、Cookie 规范化与多域合并测试
 

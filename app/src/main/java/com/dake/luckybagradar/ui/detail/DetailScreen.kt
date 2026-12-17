@@ -71,6 +71,7 @@ import com.dake.luckybagradar.ui.components.GradientButton
 import com.dake.luckybagradar.ui.components.MiniAvatar
 import com.dake.luckybagradar.ui.components.PrizeBadge
 import com.dake.luckybagradar.ui.components.RealBadge
+import com.dake.luckybagradar.ui.components.SuperBagBadge
 import com.dake.luckybagradar.ui.components.ThinDivider
 import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.AmberSoft
@@ -584,6 +585,10 @@ private fun BagCard(
                 }
             }
             Spacer(Modifier.width(8.dp))
+            if (bag.isSuper) {
+                SuperBagBadge(compact = true)
+                Spacer(Modifier.width(6.dp))
+            }
             StatusBadge(ongoing = ongoing)
         }
 

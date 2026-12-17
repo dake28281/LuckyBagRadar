@@ -8,8 +8,11 @@ package com.dake.luckybagradar.data
  * - [MockLiveRoomDataSource]：内置演示数据，真实数据不可用时自动回退。
  */
 interface LiveRoomDataSource {
-    /** 拉取当前带有福袋的直播间列表 */
-    suspend fun fetchRooms(): List<LiveRoom>
+    /**
+     * 拉取当前带有福袋的直播间列表。
+     * @param keyword 非空时额外按该关键词搜索抖音直播间（登录态下生效），用于切换分类时的定向搜寻
+     */
+    suspend fun fetchRooms(keyword: String? = null): List<LiveRoom>
 }
 
 /** 根据福袋信息生成中奖名单（演示数据 / 开奖瞬间使用） */

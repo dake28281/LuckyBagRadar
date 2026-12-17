@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -103,6 +105,17 @@ class ScreenshotTest {
         composeRule.onNodeWithText("美妆护肤").performClick()
         pump(6)
         save("02_home_filtered_beauty")
+    }
+
+    @Test
+    fun homeFilteredBySuperBag() {
+        composeRule.setContent {
+            LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
+        }
+        waitForText("个福袋进行中")
+        composeRule.onNodeWithTag("filter_super").performClick()
+        pump(6)
+        save("05_home_super_filter")
     }
 
     @Test

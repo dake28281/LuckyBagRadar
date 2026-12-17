@@ -10,7 +10,7 @@ import com.dake.luckybagradar.data.PrizeCategory
 /** 模拟真实数据源返回的房间（含“仅有福袋信号”与“有完整明细”两种情况），用于界面截图测试 */
 object RealSampleRooms {
     fun source(now: Long = System.currentTimeMillis()): LiveRoomDataSource = object : LiveRoomDataSource {
-        override suspend fun fetchRooms(): List<LiveRoom> = listOf(
+        override suspend fun fetchRooms(keyword: String?): List<LiveRoom> = listOf(
             LiveRoom(
                 id = "real-unknown",
                 roomId = "7720118395789708073",

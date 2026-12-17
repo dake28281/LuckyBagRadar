@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -205,6 +206,8 @@ fun CategoryFilterRow(
     onSelect: (PrizeCategory?) -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
+    superSelected: Boolean = false,
+    onSelectSuper: (() -> Unit)? = null,
 ) {
     LazyRow(
         modifier = modifier.fillMaxWidth(),
@@ -215,20 +218,55 @@ fun CategoryFilterRow(
             CategoryChip(
                 label = "全部",
                 emoji = null,
-                selected = selected == null,
+                selected = selected == null && !superSelected,
                 accent = DouyinRed,
                 onClick = { onSelect(null) },
             )
+        }
+        if (onSelectSuper != null) {
+            item(key = "super") {
+                CategoryChip(
+                    label = "超级福袋",
+                    emoji = "⚡",
+                    selected = superSelected,
+                    accent = Amber,
+                    onClick = onSelectSuper,
+                    modifier = Modifier.testTag("filter_super"),
+                )
+            }
         }
         items(categories, key = { it.name }) { category ->
             CategoryChip(
                 label = category.label,
                 emoji = category.emoji,
-                selected = selected == category,
+                selected = selected == category && !superSelected,
                 accent = Color(category.accent),
                 onClick = { onSelect(category) },
             )
         }
+    }
+}
+
+/** 超级福袋角标（电商直播间专属抽奖） */
+@Composable
+fun SuperBagBadge(modifier: Modifier = Modifier, compact: Boolean = false) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(Brush.horizontalGradient(listOf(Color(0xFFFF8A00), Color(0xFFFFC233))))
+            .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 2.dp else 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("⚡", fontSize = if (compact) 9.sp else 11.sp)
+        Spacer(Modifier.width(2.dp))
+        Text(
+            text = "超级福袋",
+            color = Color(0xFF2B1A00),
+            fontSize = if (compact) 10.sp else 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+        )
     }
 }
 

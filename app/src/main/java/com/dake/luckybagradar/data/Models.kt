@@ -4,17 +4,23 @@ package com.dake.luckybagradar.data
  * 福袋奖品分类，用于首页与详情页的分类筛选。
  * [accent] 为 ARGB 色值，UI 层转换为 Compose Color。
  */
-enum class PrizeCategory(val label: String, val emoji: String, val accent: Long) {
-    DIGITAL("手机数码", "📱", 0xFF4C8DFF),
-    BEAUTY("美妆护肤", "💄", 0xFFFF6FA5),
-    FOOD("美食生鲜", "🍜", 0xFFFFA630),
-    FASHION("服饰鞋包", "👟", 0xFFA57BFF),
-    COUPON("虚拟卡券", "🎫", 0xFF2ED3A0),
-    GAMING("游戏周边", "🎮", 0xFF7C8CFF),
-    RED_PACKET("现金红包", "🧧", 0xFFFF4D5E),
-    HOME("家居百货", "🏠", 0xFF3FC8D6),
+enum class PrizeCategory(
+    val label: String,
+    val emoji: String,
+    val accent: Long,
+    /** 切换分类时用于抖音直播搜索的关键词 */
+    val searchKeyword: String,
+) {
+    DIGITAL("手机数码", "📱", 0xFF4C8DFF, "手机 福袋"),
+    BEAUTY("美妆护肤", "💄", 0xFFFF6FA5, "美妆 福袋"),
+    FOOD("美食生鲜", "🍜", 0xFFFFA630, "美食 福袋"),
+    FASHION("服饰鞋包", "👟", 0xFFA57BFF, "服饰 福袋"),
+    COUPON("虚拟卡券", "🎫", 0xFF2ED3A0, "会员卡券 福袋"),
+    GAMING("游戏周边", "🎮", 0xFF7C8CFF, "游戏 福袋"),
+    RED_PACKET("现金红包", "🧧", 0xFFFF4D5E, "红包 福袋"),
+    HOME("家居百货", "🏠", 0xFF3FC8D6, "家居 福袋"),
     /** 未能从接口获取奖品名称时的兜底分类 */
-    OTHER("其他", "🎁", 0xFF8E8EA0),
+    OTHER("其他", "🎁", 0xFF8E8EA0, "福袋"),
 }
 
 enum class BagStatus {
@@ -62,6 +68,11 @@ data class LuckyBag(
      * 真实数据源在抖音网页端未返回福袋明细时为 false，界面会提示进入直播间查看。
      */
     val detailAvailable: Boolean = true,
+    /**
+     * 是否为“超级福袋”（抖音电商直播间专属抽奖工具）。
+     * 识别依据：接口明确标记 / 奖品含“超级福袋”，或电商直播间内带完整明细的抽奖。
+     */
+    val isSuper: Boolean = false,
 )
 
 /**

@@ -11,7 +11,7 @@ import kotlinx.coroutines.delay
  */
 class MockLiveRoomDataSource : LiveRoomDataSource {
 
-    override suspend fun fetchRooms(): List<LiveRoom> {
+    override suspend fun fetchRooms(keyword: String?): List<LiveRoom> {
         delay(320) // 模拟网络耗时
         val now = System.currentTimeMillis()
         return roomSpecs.mapIndexed { index, spec -> buildRoom(spec, index, now) }
@@ -27,6 +27,7 @@ private data class BagSpec(
     val seconds: Long,
     val cond: JoinCondition = JoinCondition.FOLLOW,
     val desc: String? = null,
+    val isSuper: Boolean = false,
 )
 
 private data class RoomSpec(
@@ -68,6 +69,7 @@ private fun buildBag(id: String, spec: BagSpec, now: Long): LuckyBag {
         endTimeMillis = endTime,
         condition = spec.cond,
         status = if (ongoing) BagStatus.ONGOING else BagStatus.DRAWN,
+        isSuper = spec.isSuper,
     )
     return if (ongoing) base else base.copy(winners = WinnerFactory.pick(base))
 }
@@ -98,7 +100,7 @@ private val roomSpecs: List<RoomSpec> = listOf(
         title = "iPhone 17 Pro 首发开箱！今晚福袋送不停",
         fans = 1_286_000, online = 82_000, zone = "带货", tags = listOf("数码", "开箱"),
         bags = listOf(
-            BagSpec("iPhone 17 Pro 256G", PrizeCategory.DIGITAL, 1, 1286, 200, JoinCondition.FOLLOW_AND_FANS),
+            BagSpec("iPhone 17 Pro 256G", PrizeCategory.DIGITAL, 1, 1286, 200, JoinCondition.FOLLOW_AND_FANS, isSuper = true),
             BagSpec("索尼 WH-1000XM6 耳机", PrizeCategory.DIGITAL, 2, 2431, -180, JoinCondition.FANS_CLUB),
             BagSpec("磁吸充电宝", PrizeCategory.DIGITAL, 5, 642, 38 * 60, JoinCondition.FOLLOW),
         ),
@@ -109,7 +111,7 @@ private val roomSpecs: List<RoomSpec> = listOf(
         title = "秋冬换季护肤专场｜福袋抽大牌口红",
         fans = 863_000, online = 31_000, zone = "带货", tags = listOf("美妆", "护肤"),
         bags = listOf(
-            BagSpec("大牌口红礼盒", PrizeCategory.BEAUTY, 3, 892, 45, JoinCondition.FOLLOW),
+            BagSpec("大牌口红礼盒", PrizeCategory.BEAUTY, 3, 892, 45, JoinCondition.FOLLOW, isSuper = true),
             BagSpec("小棕瓶精华 50ml", PrizeCategory.BEAUTY, 1, 1534, 12 * 60, JoinCondition.FOLLOW_AND_FANS),
             BagSpec("补水面膜 10 片装", PrizeCategory.BEAUTY, 10, 2103, -600, JoinCondition.FOLLOW),
         ),
@@ -252,7 +254,7 @@ private val roomSpecs: List<RoomSpec> = listOf(
         title = "球鞋开箱鉴定，福袋抽联名帆布鞋",
         fans = 519_000, online = 14_000, zone = "潮流", tags = listOf("球鞋", "鉴定"),
         bags = listOf(
-            BagSpec("联名帆布鞋", PrizeCategory.FASHION, 2, 806, 3 * 60 + 55, JoinCondition.FOLLOW_AND_FANS),
+            BagSpec("联名帆布鞋", PrizeCategory.FASHION, 2, 806, 3 * 60 + 55, JoinCondition.FOLLOW_AND_FANS, isSuper = true),
             BagSpec("现金红包 66 元", PrizeCategory.RED_PACKET, 5, 2044, -260, JoinCondition.FANS_CLUB),
             BagSpec("潮牌卫衣", PrizeCategory.FASHION, 1, 455, 25 * 60, JoinCondition.FOLLOW),
         ),

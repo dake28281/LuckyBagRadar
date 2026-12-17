@@ -58,6 +58,7 @@ import com.dake.luckybagradar.ui.components.DemoBadge
 import com.dake.luckybagradar.ui.components.InfoPill
 import com.dake.luckybagradar.ui.components.PrizePreviewChip
 import com.dake.luckybagradar.ui.components.RealBadge
+import com.dake.luckybagradar.ui.components.SuperBagBadge
 import com.dake.luckybagradar.ui.components.ThinDivider
 import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.Bg
@@ -106,6 +107,8 @@ fun HomeScreen(
                 categories = PrizeCategory.entries.toList(),
                 selected = state.selectedCategory,
                 onSelect = viewModel::selectCategory,
+                superSelected = state.superOnly,
+                onSelectSuper = viewModel::selectSuperFilter,
             )
             Spacer(Modifier.height(12.dp))
             SummaryRow(
@@ -114,6 +117,27 @@ fun HomeScreen(
                 sort = state.sort,
                 onSortChange = viewModel::selectSort,
             )
+            val hint = state.searchHint
+            if (hint != null) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = hint,
+                        fontSize = 11.sp,
+                        color = Amber,
+                        modifier = Modifier.weight(1f),
+                        lineHeight = 15.sp,
+                    )
+                    TextButton(onClick = onLoginClick) {
+                        Text("去登录", color = DouyinRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             when {
                 state.loading -> {
@@ -125,6 +149,7 @@ fun HomeScreen(
                 state.rooms.isEmpty() -> {
                     EmptyRooms(
                         category = state.selectedCategory,
+                        superOnly = state.superOnly,
                         onShowAll = { viewModel.selectCategory(null) },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -387,6 +412,9 @@ private fun RoomCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (ongoing.any { it.isSuper }) {
+                    SuperBagBadge()
+                }
                 if (ongoingWithDetail.isNotEmpty()) {
                     CountdownPill(remainingMillis = ongoingWithDetail.first().endTimeMillis - now)
                     InfoPill(
@@ -411,7 +439,7 @@ private fun RoomCard(
                 ) {
                     ongoingWithDetail.take(2).forEach { bag: LuckyBag ->
                         PrizePreviewChip(
-                            emoji = bag.category.emoji,
+                            emoji = if (bag.isSuper) "⚡" else bag.category.emoji,
                             prizeName = bag.prizeName,
                             modifier = Modifier.weight(1f, fill = false),
                         )
@@ -457,6 +485,7 @@ private fun RoomCard(
 @Composable
 private fun EmptyRooms(
     category: PrizeCategory?,
+    superOnly: Boolean,
     onShowAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -468,11 +497,15 @@ private fun EmptyRooms(
         Text("🔍", fontSize = 36.sp)
         Spacer(Modifier.height(10.dp))
         Text(
-            text = if (category == null) "暂时没有正在进行的福袋直播间" else "「${category.label}」分类下暂时没有福袋",
+            text = when {
+                superOnly -> "暂时没有正在进行的「超级福袋」直播间"
+                category != null -> "「${category.label}」分类下暂时没有福袋"
+                else -> "暂时没有正在进行的福袋直播间"
+            },
             fontSize = 13.sp,
             color = TextSecondary,
         )
-        if (category != null) {
+        if (category != null || superOnly) {
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = onShowAll) {
                 Text("查看全部分类", color = DouyinRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

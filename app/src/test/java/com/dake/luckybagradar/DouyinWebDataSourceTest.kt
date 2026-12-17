@@ -162,4 +162,91 @@ class DouyinWebDataSourceTest {
         assertEquals(12_000L, DouyinWebDataSource.parseCount("1.2万"))
         assertEquals(0L, DouyinWebDataSource.parseCount(null))
     }
+
+    @Test
+    fun parseCategoryPage_extractsLotteryRoomsFromSsrPayload() {
+        val payload = """{"roomsData":{"data":[
+            {"web_rid":"123456","room":{"id_str":"7720000000000000001","title":"带货专场 福袋","stats":{"user_count_str":"2万"},
+              "owner":{"nickname":"带货主播","id_str":"11","avatar_thumb":{"url_list":["https://example.com/a.jpg"]},
+              "follow_info":{"follower_count":5000}},
+              "has_commerce_goods":true,
+              "others":{"web_enter_benefit_point_data":{"has_ongoing_lottery":true}}}},
+            {"web_rid":"654321","room":{"id_str":"7720000000000000002","title":"没有福袋",
+              "owner":{"nickname":"路人"},
+              "others":{"web_enter_benefit_point_data":{"has_ongoing_lottery":false}}}}
+        ]}}"""
+        val escaped = payload.replace("\"", "\\\"").replace("\n", " ")
+        val html = "<html><script>self.__pace_f.push([1,\"f:$escaped\"])</script></html>"
+        val rooms = DouyinWebDataSource.parseCategoryPage(html)
+        assertEquals(1, rooms.size)
+        val room = rooms.first()
+        assertEquals("7720000000000000001", room.roomId)
+        assertEquals("123456", room.webRid)
+        assertEquals("带货专场 福袋", room.title)
+        assertEquals("带货主播", room.anchorName)
+        assertEquals(20_000L, room.onlineCount)
+        assertEquals(5_000L, room.fansCount)
+        assertTrue(room.isEcommerce)
+        assertTrue(room.signalKnown)
+    }
+
+    @Test
+    fun parseSearchRooms_marksConfirmedAndCandidateRooms() {
+        val rawRoom = """{"room":{"id_str":"7720000000000000011","title":"搜索到的福袋间",
+            "owner":{"nickname":"主播B","web_rid":"222333"},
+            "others":{"web_enter_benefit_point_data":{"has_ongoing_lottery":true}}}}"""
+        val json = """{
+          "status_code": 0,
+          "data": [
+            {"lives": {"rawdata": ${JSONObject.quote(rawRoom)}}},
+            {"room": {"id_str": "7720000000000000012", "title": "候选直播间",
+              "has_commerce_goods": true,
+              "owner": {"nickname": "主播C"}}, "web_rid": "444555"}
+          ]
+        }"""
+        val rooms = DouyinWebDataSource.parseSearchRooms(json, 1_000L)
+        assertEquals(2, rooms.size)
+        val confirmed = rooms.first { it.roomId == "7720000000000000011" }
+        assertEquals("222333", confirmed.webRid)
+        assertTrue(confirmed.signalKnown)
+        val candidate = rooms.first { it.roomId == "7720000000000000012" }
+        assertEquals("444555", candidate.webRid)
+        assertTrue(!candidate.signalKnown)
+        assertTrue(candidate.isEcommerce)
+    }
+
+    @Test
+    fun parseSearchRooms_returnsEmptyWhenNotLoggedIn() {
+        val json = """{"status_code": 2483, "status_msg": "请先登录，再继续搜索吧"}"""
+        assertTrue(DouyinWebDataSource.parseSearchRooms(json, 1_000L).isEmpty())
+    }
+
+    @Test
+    fun detectSuperBag_usesFlagsTextAndEcommerceRoom() {
+        val now = 1_797_480_000_000L
+        val normal = DouyinWebDataSource.Companion.RoomSnapshot(
+            roomId = "1", webRid = "2", title = "普通直播间", anchorName = "a", anchorId = "a",
+            avatarUrl = null, fansCount = 0, onlineCount = 0,
+        )
+        val ecom = normal.copy(title = "带货直播间", isEcommerce = true)
+        val info = JSONObject(
+            """{"draw_time": ${(now + 60_000) / 1000}, "prize_info": {"name": "神秘大奖"}, "lucky_count": 1}"""
+        )
+        val normalBag = DouyinWebDataSource.parseLotteryBag(info, normal, now)!!
+        assertTrue(!normalBag.isSuper)
+        val ecomBag = DouyinWebDataSource.parseLotteryBag(info, ecom, now)!!
+        assertTrue(ecomBag.isSuper)
+
+        val flagged = JSONObject(
+            """{"draw_time": ${(now + 60_000) / 1000}, "super_lottery": true, "prize_info": {"name": "好礼"}}"""
+        )
+        val flaggedBag = DouyinWebDataSource.parseLotteryBag(flagged, normal, now)!!
+        assertTrue(flaggedBag.isSuper)
+
+        val byText = JSONObject(
+            """{"draw_time": ${(now + 60_000) / 1000}, "prize_info": {"name": "超级福袋大奖"}}"""
+        )
+        val textBag = DouyinWebDataSource.parseLotteryBag(byText, normal, now)!!
+        assertTrue(textBag.isSuper)
+    }
 }
