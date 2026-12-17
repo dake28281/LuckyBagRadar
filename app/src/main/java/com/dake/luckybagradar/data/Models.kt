@@ -1,0 +1,90 @@
+package com.dake.luckybagradar.data
+
+/**
+ * 福袋奖品分类，用于首页与详情页的分类筛选。
+ * [accent] 为 ARGB 色值，UI 层转换为 Compose Color。
+ */
+enum class PrizeCategory(val label: String, val emoji: String, val accent: Long) {
+    DIGITAL("手机数码", "📱", 0xFF4C8DFF),
+    BEAUTY("美妆护肤", "💄", 0xFFFF6FA5),
+    FOOD("美食生鲜", "🍜", 0xFFFFA630),
+    FASHION("服饰鞋包", "👟", 0xFFA57BFF),
+    COUPON("虚拟卡券", "🎫", 0xFF2ED3A0),
+    GAMING("游戏周边", "🎮", 0xFF7C8CFF),
+    RED_PACKET("现金红包", "🧧", 0xFFFF4D5E),
+    HOME("家居百货", "🏠", 0xFF3FC8D6),
+}
+
+enum class BagStatus {
+    /** 进行中，可参与 */
+    ONGOING,
+
+    /** 已开奖，展示中奖名单 */
+    DRAWN,
+}
+
+enum class JoinCondition(val label: String) {
+    FOLLOW("关注主播"),
+    FANS_CLUB("加入粉丝团"),
+    COMMENT("发送指定评论"),
+    FOLLOW_AND_FANS("关注并加粉丝团"),
+}
+
+data class Winner(
+    val nickname: String,
+    val prizeName: String,
+    val drawTimeMillis: Long,
+)
+
+/**
+ * 一个福袋（一场抽奖）。
+ */
+data class LuckyBag(
+    val id: String,
+    val prizeName: String,
+    val prizeDesc: String,
+    val category: PrizeCategory,
+    /** 奖品份数，即中奖名额 */
+    val totalCount: Int,
+    /** 当前参与人数 */
+    val participants: Int,
+    val startTimeMillis: Long,
+    /** 开奖时间 */
+    val endTimeMillis: Long,
+    val condition: JoinCondition,
+    val status: BagStatus,
+    val winners: List<Winner> = emptyList(),
+)
+
+/**
+ * 一个抖音直播间及其正在/曾经进行的福袋。
+ */
+data class LiveRoom(
+    val id: String,
+    /** 直播间数字房间号，用于 snssdk1128://live?room_id= 深链 */
+    val roomId: String,
+    /** 网页版房间号，用于 https://live.douyin.com/{webRid} */
+    val webRid: String,
+    val title: String,
+    val anchorName: String,
+    val anchorId: String,
+    /** 头像底色种子（UI 据此生成渐变头像） */
+    val avatarSeed: Int,
+    val fansCount: Long,
+    val onlineCount: Long,
+    /** 直播分区，如 带货 / 游戏 / 美食 */
+    val zone: String,
+    val tags: List<String>,
+    val luckyBags: List<LuckyBag>,
+) {
+    val ongoingBags: List<LuckyBag>
+        get() = luckyBags.filter { it.status == BagStatus.ONGOING }
+
+    /** 最近一个即将开奖的福袋的开奖时间 */
+    val nextBagEndMillis: Long?
+        get() = ongoingBags.minOfOrNull { it.endTimeMillis }
+
+    /** 该直播间是否包含指定分类的福袋 */
+    fun hasCategory(category: PrizeCategory): Boolean =
+        luckyBags.any { it.category == category }
+}

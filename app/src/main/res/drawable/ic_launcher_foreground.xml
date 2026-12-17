@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 礼盒盒身 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,50 h36 a5,5 0 0 1 5,5 v20 a5,5 0 0 1 -5,5 h-36 a5,5 0 0 1 -5,-5 v-20 a5,5 0 0 1 5,-5 z" />
+    <!-- 礼盒盖子 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31,39 h46 a4,4 0 0 1 4,4 v5 a4,4 0 0 1 -4,4 h-46 a4,4 0 0 1 -4,-4 v-5 a4,4 0 0 1 4,-4 z" />
+    <!-- 竖向丝带 -->
+    <path
+        android:fillColor="#FFB020"
+        android:pathData="M49,39 h10 v41 h-10 z" />
+    <!-- 横向丝带 -->
+    <path
+        android:fillColor="#FFB020"
+        android:pathData="M27,46 h54 v6 h-54 z" />
+    <!-- 蝴蝶结 -->
+    <path
+        android:fillColor="#FFB020"
+        android:pathData="M53,37 C47,25 33,26 35,34 C36.5,39.5 46,39 53,37 Z" />
+    <path
+        android:fillColor="#FFB020"
+        android:pathData="M55,37 C61,25 75,26 73,34 C71.5,39.5 62,39 55,37 Z" />
+    <path
+        android:fillColor="#FFD166"
+        android:pathData="M54,32 m-5,0 a5,5 0 1 0 10,0 a5,5 0 1 0 -10,0" />
+</vector>

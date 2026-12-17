@@ -1,0 +1,416 @@
+package com.dake.luckybagradar.ui.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.dake.luckybagradar.data.BagStatus
+import com.dake.luckybagradar.data.LiveRoom
+import com.dake.luckybagradar.data.LuckyBag
+import com.dake.luckybagradar.data.PrizeCategory
+import com.dake.luckybagradar.ui.components.AnchorAvatar
+import com.dake.luckybagradar.ui.components.CategoryFilterRow
+import com.dake.luckybagradar.ui.components.CountdownPill
+import com.dake.luckybagradar.ui.components.DemoBadge
+import com.dake.luckybagradar.ui.components.InfoPill
+import com.dake.luckybagradar.ui.components.PrizePreviewChip
+import com.dake.luckybagradar.ui.components.ThinDivider
+import com.dake.luckybagradar.ui.theme.Amber
+import com.dake.luckybagradar.ui.theme.Bg
+import com.dake.luckybagradar.ui.theme.DouyinRed
+import com.dake.luckybagradar.ui.theme.Outline
+import com.dake.luckybagradar.ui.theme.Surface
+import com.dake.luckybagradar.ui.theme.SurfaceHigh
+import com.dake.luckybagradar.ui.theme.SurfaceVariant
+import com.dake.luckybagradar.ui.theme.TextPrimary
+import com.dake.luckybagradar.ui.theme.TextSecondary
+import com.dake.luckybagradar.ui.theme.TextTertiary
+import com.dake.luckybagradar.util.formatCount
+import kotlinx.coroutines.delay
+
+@Composable
+fun HomeScreen(
+    onRoomClick: (String) -> Unit,
+    viewModel: HomeViewModel = viewModel(factory = HomeViewModel.Factory),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // 驱动卡片上的福袋倒计时刷新
+    val now by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(500)
+            value = System.currentTimeMillis()
+        }
+    }
+
+    Scaffold(containerColor = Bg) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            HomeHeader(
+                isDemoData = state.isDemoData,
+                isRefreshing = state.isRefreshing,
+                onRefresh = viewModel::refresh,
+            )
+            Spacer(Modifier.height(14.dp))
+            CategoryFilterRow(
+                categories = PrizeCategory.entries.toList(),
+                selected = state.selectedCategory,
+                onSelect = viewModel::selectCategory,
+            )
+            Spacer(Modifier.height(12.dp))
+            SummaryRow(
+                roomCount = state.rooms.size,
+                ongoingBagCount = state.ongoingBagCount,
+                sort = state.sort,
+                onSortChange = viewModel::selectSort,
+            )
+            Spacer(Modifier.height(10.dp))
+            when {
+                state.loading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = DouyinRed)
+                    }
+                }
+
+                state.rooms.isEmpty() -> {
+                    EmptyRooms(
+                        category = state.selectedCategory,
+                        onShowAll = { viewModel.selectCategory(null) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(state.rooms, key = { it.id }) { room ->
+                            RoomCard(
+                                room = room,
+                                now = now,
+                                onClick = { onRoomClick(room.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeHeader(
+    isDemoData: Boolean,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "福袋雷达",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    style = TextStyle(
+                        brush = Brush.linearGradient(listOf(DouyinRed, Color(0xFFFF8A3D))),
+                        letterSpacing = 0.5.sp,
+                    ),
+                )
+                if (isDemoData) {
+                    Spacer(Modifier.width(8.dp))
+                    DemoBadge()
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "发现抖音直播间正在进行中的福袋抽奖",
+                fontSize = 12.sp,
+                color = TextSecondary,
+            )
+        }
+        IconButton(onClick = onRefresh, enabled = !isRefreshing) {
+            if (isRefreshing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = DouyinRed,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = TextPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryRow(
+    roomCount: Int,
+    ongoingBagCount: Int,
+    sort: RoomSort,
+    onSortChange: (RoomSort) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text("$roomCount", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = DouyinRed)
+            Spacer(Modifier.width(3.dp))
+            Text("个直播间 · ", fontSize = 12.sp, color = TextSecondary)
+            Text("$ongoingBagCount", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = Amber)
+            Spacer(Modifier.width(3.dp))
+            Text("个福袋进行中", fontSize = 12.sp, color = TextSecondary)
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(SurfaceVariant)
+                .padding(2.dp),
+        ) {
+            RoomSort.entries.forEach { mode ->
+                val selected = mode == sort
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) SurfaceHigh else Color.Transparent)
+                        .clickable { onSortChange(mode) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = mode.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) TextPrimary else TextTertiary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomCard(
+    room: LiveRoom,
+    now: Long,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Surface)
+            .border(1.dp, Outline, shape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            AnchorAvatar(
+                name = room.anchorName,
+                seed = room.avatarSeed,
+                size = 54.dp,
+                showLiveBadge = true,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = room.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 21.sp,
+                )
+                Spacer(Modifier.height(5.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = room.anchorName,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFD5D5E0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "${formatCount(room.fansCount)}粉丝",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(DouyinRed)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "${formatCount(room.onlineCount)}人在看",
+                        fontSize = 11.sp,
+                        color = Color(0xFFFF8FA3),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = room.zone,
+                        fontSize = 10.sp,
+                        color = TextSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(SurfaceVariant)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            }
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = TextTertiary,
+                modifier = Modifier
+                    .padding(start = 4.dp, top = 16.dp)
+                    .size(20.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        ThinDivider()
+        Spacer(Modifier.height(10.dp))
+
+        val ongoing = room.luckyBags
+            .filter { it.status == BagStatus.ONGOING }
+            .sortedBy { it.endTimeMillis }
+        if (ongoing.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CountdownPill(remainingMillis = ongoing.first().endTimeMillis - now)
+                InfoPill(
+                    icon = Icons.Rounded.CardGiftcard,
+                    text = "${ongoing.size} 个福袋进行中",
+                    tint = Amber,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ongoing.take(2).forEach { bag: LuckyBag ->
+                    PrizePreviewChip(
+                        emoji = bag.category.emoji,
+                        prizeName = bag.prizeName,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (ongoing.size > 2) {
+                    Text("+${ongoing.size - 2}", fontSize = 11.sp, color = TextSecondary)
+                }
+            }
+        } else {
+            val latest = room.luckyBags.maxByOrNull { it.endTimeMillis }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                InfoPill(
+                    icon = Icons.Rounded.EmojiEvents,
+                    text = "本轮福袋已开奖",
+                    tint = TextSecondary,
+                )
+                if (latest != null) {
+                    Text(
+                        text = "上期：${latest.prizeName}",
+                        fontSize = 11.sp,
+                        color = TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyRooms(
+    category: PrizeCategory?,
+    onShowAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("🔍", fontSize = 36.sp)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = if (category == null) "暂时没有正在进行的福袋直播间" else "「${category.label}」分类下暂时没有福袋",
+            fontSize = 13.sp,
+            color = TextSecondary,
+        )
+        if (category != null) {
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = onShowAll) {
+                Text("查看全部分类", color = DouyinRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}

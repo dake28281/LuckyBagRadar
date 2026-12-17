@@ -1,0 +1,90 @@
+# 福袋雷达 · LuckyBagRadar
+
+一款用来**搜寻抖音直播间正在进行中的福袋抽奖**的 Android App。首页聚合展示带福袋的直播间，点进详情页可以看福袋奖品分类、开奖倒计时、当前参与人数、中奖名单，并一键跳转抖音直播间观看/参与。
+
+> 技术栈：Kotlin + Jetpack Compose（Material 3）+ Navigation Compose + Coroutines/StateFlow，minSdk 26 / targetSdk 35，单 Activity 纯 Compose 架构。
+
+## 界面截图
+
+| 首页（直播间列表） | 分类筛选 | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
+| --- | --- | --- | --- |
+| <img src="docs/screenshots/01_home.png" width="240"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="240"/> | <img src="docs/screenshots/03_detail_top.png" width="240"/> | <img src="docs/screenshots/04_detail_winners.png" width="240"/> |
+
+截图由 `ScreenshotTest`（Robolectric 原生图形渲染）在 JVM 上真实渲染导出，见下文「测试」。
+
+## 功能对照
+
+| 需求 | 实现位置 | 说明 |
+| --- | --- | --- |
+| 1. 主页面显示直播间列表 | `ui/home/HomeScreen.kt` | LazyColumn 卡片列表，支持「即将开奖 / 人气优先」排序，含「即将开奖」置顶逻辑 |
+| 2. 标题、主播昵称、头像、粉丝数、在线人数 | `HomeScreen.kt` 的 `RoomCard`、`DetailScreen.kt` 的 `RoomHeader` | 头像为按种子生成的渐变头像 + 昵称首字，带「直播中」角标；数字自动格式化为 `8.2万` / `1,286` |
+| 3. 点击直播间展开详情页，可进入直播间观看 | `ui/detail/DetailScreen.kt`、`util/DouyinNavigator.kt` | 已安装抖音优先走 `snssdk1128://live?room_id=xxx` 深链唤起，否则用浏览器打开 `https://live.douyin.com/{webRid}`，都失败时自动复制链接；另提供「复制直播间链接」按钮 |
+| 4. 福袋奖品分类筛选 | `ui/components/Components.kt` 的 `CategoryFilterRow` | 首页按分类过滤直播间，详情页按分类过滤该直播间的福袋；8 个奖品分类：手机数码 / 美妆护肤 / 美食生鲜 / 服饰鞋包 / 虚拟卡券 / 游戏周边 / 现金红包 / 家居百货 |
+| 5. 福袋倒计时 | `OngoingPanel`、`CountdownPill` | 每秒刷新，列表页显示最近一个福袋的倒计时胶囊，详情页大号等宽数字；≤60 秒变红提醒；归零后自动切换为「已开奖」 |
+| 7. 福袋当前参与人数 | `OngoingPanel` / `DrawnPanel` | 每秒模拟增长（演示数据），同时展示中奖率与抽取人数 |
+| 8. 福袋中奖名单 | `WinnersSection` | 已开奖福袋展示中奖用户（脱敏昵称 + 头像 + 奖品）；进行中的福袋显示「开奖后公布」及抽取规则 |
+| 9. 福袋当前参与人数 | 同第 7 条 | 详情页进行中/已开奖卡片均展示参与人数 |
+
+## 项目结构
+
+```
+LuckyBagRadar/
+├── app/src/main/java/com/dake/luckybagradar/
+│   ├── LuckyBagApp.kt              # Application + 简单依赖容器（AppContainer）
+│   ├── MainActivity.kt             # 单 Activity，edge-to-edge
+│   ├── data/
+│   │   ├── Models.kt               # LiveRoom / LuckyBag / Winner / PrizeCategory 等模型
+│   │   ├── LiveRoomDataSource.kt   # 数据源接口 + WinnerFactory（中奖名单生成）
+│   │   ├── MockLiveRoomDataSource.kt  # 内置 16 个直播间、37 个福袋的演示数据
+│   │   ├── OfficialApiDataSource.kt   # 抖音开放平台数据源骨架（真实数据接入点）
+│   │   └── LuckyBagRepository.kt   # 状态仓库：拉取数据 + 每秒心跳（参与人数增长、倒计时归零自动开奖）
+│   ├── ui/
+│   │   ├── LuckyBagNavHost.kt      # 导航：home → room/{roomId}
+│   │   ├── theme/                  # 深色主题、配色（抖音红 / 青 / 琥珀）
+│   │   ├── components/             # 头像、分类标签、渐变按钮、倒计时胶囊等通用组件
+│   │   ├── home/                   # HomeViewModel + HomeScreen
+│   │   └── detail/                 # DetailViewModel + DetailScreen
+│   └── util/
+│       ├── Formatters.kt           # 数字/倒计时/中奖率/昵称脱敏格式化
+│       └── DouyinNavigator.kt      # 跳转抖音直播间 / 网页版 / 复制链接
+├── app/src/test/.../ScreenshotTest.kt  # Robolectric 截图测试
+└── .github/workflows/build.yml     # GitHub Actions：构建 Debug APK 并上传产物
+```
+
+## 构建与运行
+
+```bash
+# 需要 JDK 17+ 与 Android SDK（Platform 35 / Build-Tools 35.0.0）
+./gradlew assembleDebug          # 输出 app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest --tests "*ScreenshotTest*"   # 渲染界面截图到 /tmp/shots
+```
+
+- 直接安装：把根目录的 `LuckyBagRadar-v0.1.0-debug.apk` 传到手机安装即可（Debug 签名）。
+- 推送到 GitHub `main` 分支后，Actions 会自动构建并上传 `LuckyBagRadar-debug-apk` 与 `screenshots` 两个产物。
+
+## 数据源说明（重要）
+
+抖音直播间的福袋数据（参与人数、开奖倒计时、中奖名单）属于**直播间内互动数据**，并没有公开的免授权接口，稳定获取需要通过**抖音开放平台**申请直播相关能力，或使用已获授权的合规数据服务。因此本项目把数据层做成可插拔的：
+
+1. **默认：演示数据源** `MockLiveRoomDataSource`
+   - 每次启动/刷新以当前时间为基准生成 16 个直播间、37 个福袋（25 个进行中 + 12 个已开奖）；
+   - 仓库每秒心跳：参与人数缓慢增长，倒计时归零的福袋会自动变为「已开奖」并生成中奖名单，可完整体验整个交互链路；
+   - 界面会显示「演示数据」徽标，点击「进入直播间观看」会使用**示例房间号**走真实的跳转逻辑（会唤起抖音或浏览器，但直播间可能不存在）。
+2. **接入真实数据**：实现 `OfficialApiDataSource.fetchRooms()`（文件内有步骤注释），把接口返回映射为 `LiveRoom` / `LuckyBag`，再将 `app/build.gradle.kts` 中 `USE_OFFICIAL_API` 改为 `true` 即可，UI 层无需改动；正式数据源不可用时会自动回退到演示数据。
+
+## 测试
+
+`ScreenshotTest` 使用 Robolectric（`@GraphicsMode(NATIVE)`）在 JVM 上真实渲染 Compose 界面并导出 PNG，不需要模拟器或真机：
+
+- `homeScreen`：首页列表
+- `homeFilteredByBeautyCategory`：点击「美妆护肤」分类后的筛选结果
+- `detailScreen`：直播间详情页顶部、滚动后的已开奖福袋与中奖名单
+
+由于界面有每秒跳动的倒计时，测试里关闭了时钟自动推进（`autoAdvance = false`）并手动 pump 主线程 Looper。
+
+## 后续可以做的
+
+- 接入真实数据源（抖音开放平台），并加定时轮询/下拉刷新
+- 福袋开奖前本地提醒（WorkManager + 通知）
+- 收藏关注的直播间、搜索主播/奖品关键词
+- 中奖名单分页与「往期中奖」查看

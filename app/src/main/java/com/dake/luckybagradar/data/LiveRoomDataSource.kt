@@ -1,0 +1,36 @@
+package com.dake.luckybagradar.data
+
+/**
+ * 直播间福袋数据源抽象。
+ *
+ * 实现类：
+ * - [MockLiveRoomDataSource]：内置演示数据，开箱即用；
+ * - [OfficialApiDataSource]：抖音开放平台数据源骨架，需自行接入授权与接口。
+ */
+interface LiveRoomDataSource {
+    /** 拉取当前带有福袋的直播间列表 */
+    suspend fun fetchRooms(): List<LiveRoom>
+}
+
+/** 根据福袋信息生成中奖名单（演示数据 / 开奖瞬间使用） */
+object WinnerFactory {
+    private val pool = listOf(
+        "小鱼干", "风吹半夏", "可乐加冰", "夜航星", "一颗柠檬", "阿柴不吃鱼",
+        "芝士就是力量", "晚风轻拂", "Momo", "南城以南", "橘子汽水", "打工人小张",
+        "月亮不睡我不睡", "芋泥波波", "山海皆可平", "Cici", "北岛以北", "星球坠落",
+        "奶茶三分糖", "一只考拉", "程序员老王", "Luna", "白日梦想家", "番茄炒蛋",
+        "喜鹊登枝", "半糖去冰", "小熊软糖", "林深见鹿",
+    )
+
+    fun pick(bag: LuckyBag): List<Winner> {
+        val count = bag.totalCount.coerceIn(1, 10)
+        val seed = bag.id.hashCode().let { if (it < 0) -it else it } % pool.size
+        return List(count) { index ->
+            Winner(
+                nickname = pool[(seed + index * 3) % pool.size],
+                prizeName = bag.prizeName,
+                drawTimeMillis = bag.endTimeMillis,
+            )
+        }
+    }
+}
