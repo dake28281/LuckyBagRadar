@@ -1,19 +1,15 @@
 package com.dake.luckybagradar
 
 import com.dake.luckybagradar.data.BagStatus
-import com.dake.luckybagradar.data.ChatEvidence
 import com.dake.luckybagradar.data.DouyinWebDataSource
 import com.dake.luckybagradar.data.JoinCondition
 import com.dake.luckybagradar.data.PrizeCategory
-import com.dake.luckybagradar.data.ProtoReader
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.ByteArrayOutputStream
-import java.util.zip.GZIPOutputStream
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -287,111 +283,86 @@ class DouyinWebDataSourceTest {
     }
 
     @Test
-    fun parseImChats_parsesProtoChatMessagesIncludingGzipPayload() {
-        fun chatPayload(nickname: String, content: String): ByteArray {
-            val user = ByteArrayOutputStream().also {
-                ProtoReader.writeVarintField(it, 1, 12345L)
-                ProtoReader.writeStringField(it, 3, nickname)
-            }.toByteArray()
-            return ByteArrayOutputStream().also {
-                ProtoReader.writeBytesField(it, 2, user)
-                ProtoReader.writeStringField(it, 3, content)
-            }.toByteArray()
-        }
-
-        fun gzip(bytes: ByteArray): ByteArray =
-            ByteArrayOutputStream().also { out ->
-                GZIPOutputStream(out).use { it.write(bytes) }
-            }.toByteArray()
-
-        fun envelope(method: String, payload: ByteArray, msgId: Long): ByteArray = ByteArrayOutputStream().also {
-            ProtoReader.writeStringField(it, 1, method)
-            ProtoReader.writeBytesField(it, 2, payload)
-            ProtoReader.writeVarintField(it, 3, msgId)
-        }.toByteArray()
-
-        val condition = chatPayload("主播***", "发送弹幕「福袋」参与抽奖")
-        val normal = chatPayload("观众***", "哈哈哈哈")
-        val roomMsg = ByteArrayOutputStream().also {
-            ProtoReader.writeStringField(it, 1, "欢迎来到直播间")
-        }.toByteArray()
-        val raw = ByteArrayOutputStream().also { root ->
-            ProtoReader.writeBytesField(root, 1, envelope("WebcastChatMessage", gzip(condition), 101L))
-            ProtoReader.writeBytesField(root, 1, envelope("WebcastChatMessage", normal, 102L))
-            ProtoReader.writeBytesField(root, 1, envelope("WebcastRoomMessage", roomMsg, 103L))
-        }.toByteArray()
-
-        val chats = DouyinWebDataSource.parseImChats(raw)
-        assertEquals(2, chats.size)
-        val first = chats[0]
-        assertEquals("主播***", first.nickname)
-        assertEquals("发送弹幕「福袋」参与抽奖", first.content)
-        assertTrue(first.isCondition)
-        assertEquals(JoinCondition.COMMENT, first.condition)
-        assertEquals("福袋", DouyinWebDataSource.extractChatCondition(first.content))
-        val second = chats[1]
-        assertEquals("观众***", second.nickname)
-        assertEquals("哈哈哈哈", second.content)
-        assertTrue(!second.isCondition)
+    fun parsePartitionRooms_keepsOnlyOngoingLotteryRooms() {
+        val json = """
+            {
+              "status_code": 0,
+              "data": {
+                "data": [
+                  {
+                    "web_rid": "924359664771",
+                    "room": {
+                      "id_str": "7720175243751263010",
+                      "title": "新人主播第一次开播！",
+                      "user_count": 3200,
+                      "lottery_finish_time": 1797496000,
+                      "owner": {
+                        "id_str": "111",
+                        "display_id": "anchor_a",
+                        "nickname": "主播A",
+                        "web_rid": "924359664771",
+                        "follow_info": {"follower_count": 12000}
+                      },
+                      "others": {
+                        "web_enter_benefit_point_data": {"has_ongoing_lottery": true}
+                      }
+                    }
+                  },
+                  {
+                    "web_rid": "222",
+                    "room": {
+                      "id_str": "7720175243751263999",
+                      "title": "无福袋房间",
+                      "owner": {"id_str": "222", "nickname": "主播B", "web_rid": "222"},
+                      "others": {
+                        "web_enter_benefit_point_data": {"has_ongoing_lottery": false}
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val rooms = DouyinWebDataSource.parsePartitionRooms(json)
+        assertEquals(1, rooms.size)
+        val room = rooms.first()
+        assertEquals("7720175243751263010", room.roomId)
+        assertEquals("924359664771", room.webRid)
+        assertEquals(1797496000000L, room.lotteryFinishMillis)
+        assertTrue(room.signalKnown)
     }
 
     @Test
-    fun chatConditionDetectionAndExtraction() {
-        assertTrue(DouyinWebDataSource.isConditionChat("发送弹幕「福袋」参与抽奖"))
-        assertTrue(DouyinWebDataSource.isConditionChat("口令：万事顺意"))
-        assertTrue(DouyinWebDataSource.isConditionChat("关注主播并加入粉丝团参与福袋抽奖"))
-        assertTrue(!DouyinWebDataSource.isConditionChat("哈哈哈哈"))
-        assertTrue(!DouyinWebDataSource.isConditionChat("大家晚上好"))
-
-        assertEquals("福袋", DouyinWebDataSource.extractChatCondition("发送弹幕「福袋」参与抽奖"))
-        assertEquals("福袋", DouyinWebDataSource.extractChatCondition("发送弹幕福袋参与抽奖"))
-        assertEquals("万事顺意", DouyinWebDataSource.extractChatCondition("口令：万事顺意 参与抽奖"))
-        assertEquals("666", DouyinWebDataSource.extractChatCondition("参与方式：发送弹幕 666"))
-        assertEquals(JoinCondition.COMMENT, DouyinWebDataSource.inferConditionFromChat("发送弹幕「福袋」参与抽奖"))
-        assertEquals(JoinCondition.FOLLOW_AND_FANS, DouyinWebDataSource.inferConditionFromChat("关注主播并加入粉丝团参与福袋抽奖"))
-        assertEquals(JoinCondition.FOLLOW, DouyinWebDataSource.inferConditionFromChat("关注主播参与福袋抽奖"))
-
-        val selected = DouyinWebDataSource.selectChatEvidence(
-            listOf(
-                ChatEvidence("a", "大家好", isCondition = false),
-                ChatEvidence("b", "发送弹幕「福袋」参与抽奖", isCondition = true, condition = JoinCondition.COMMENT),
-                ChatEvidence("c", "大家好", isCondition = false),
-            ),
-        )
-        assertEquals(2, selected.size)
-        assertTrue(selected.first().isCondition)
-    }
-
-    @Test
-    fun parseLotteryBag_usesChatConditionAsBagContentEvidence() {
+    fun parseFeedRooms_readsLotteryFinishTimeForCountdownFallback() {
         val now = 1_797_492_000_000L
-        val snapshot = DouyinWebDataSource.Companion.RoomSnapshot(
-            roomId = "1", webRid = "2", title = "零食直播间", anchorName = "a", anchorId = "a",
-            avatarUrl = null, fansCount = 0, onlineCount = 0,
-        )
-        val info = JSONObject(
-            """{"draw_time": ${(now + 120_000) / 1000}, "prize_info": {"name": "零食大礼包"}, "lucky_count": 2}"""
-        )
-        val evidence = DouyinWebDataSource.parseImChats(
-            ByteArrayOutputStream().also { root ->
-                val user = ByteArrayOutputStream().also { ProtoReader.writeStringField(it, 3, "主播***") }.toByteArray()
-                val payload = ByteArrayOutputStream().also {
-                    ProtoReader.writeBytesField(it, 2, user)
-                    ProtoReader.writeStringField(it, 3, "发送弹幕「福袋」参与抽奖")
-                }.toByteArray()
-                val envelope = ByteArrayOutputStream().also {
-                    ProtoReader.writeStringField(it, 1, "WebcastChatMessage")
-                    ProtoReader.writeBytesField(it, 2, payload)
-                    ProtoReader.writeVarintField(it, 3, 1L)
-                }.toByteArray()
-                ProtoReader.writeBytesField(root, 1, envelope)
-            }.toByteArray()
-        )
-        val bag = DouyinWebDataSource.parseLotteryBag(info, snapshot, now, chatEvidence = evidence)!!
-        assertEquals(JoinCondition.COMMENT, bag.condition)
-        assertTrue(bag.prizeDesc.contains("弹幕条件：福袋"))
-        assertEquals(1, bag.chatEvidence.size)
-        assertTrue(bag.hasChatEvidence)
-        assertEquals("发送弹幕「福袋」参与抽奖", bag.chatCondition)
+        val json = """
+            {
+              "status_code": 0,
+              "data": [
+                {
+                  "type": 1,
+                  "data": {
+                    "id_str": "7720118395789708073",
+                    "title": "带开奖时间的福袋直播间",
+                    "user_count": 8800,
+                    "lottery_finish_time": ${(now + 180_000) / 1000},
+                    "owner": {
+                      "id_str": "681319011989655",
+                      "display_id": "suchen",
+                      "nickname": "苏晨情感电台",
+                      "web_rid": "508806883196",
+                      "follow_info": {"follower_count": 123456}
+                    },
+                    "others": {
+                      "web_enter_benefit_point_data": {"has_ongoing_lottery": true}
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val rooms = DouyinWebDataSource.parseFeedRooms(json, now)
+        assertEquals(1, rooms.size)
+        assertEquals(now + 180_000L, rooms.first().lotteryFinishMillis)
     }
 }

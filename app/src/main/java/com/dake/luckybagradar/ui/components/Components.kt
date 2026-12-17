@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.dake.luckybagradar.data.ChatEvidence
 import com.dake.luckybagradar.data.PrizeCategory
 import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.AvatarPalettes
@@ -474,74 +473,6 @@ fun PrizePreviewChip(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-/** 福袋内容依据：来自直播间公屏的弹幕（参与条件弹幕优先展示） */
-@Composable
-fun ChatEvidencePanel(
-    evidence: List<ChatEvidence>,
-    modifier: Modifier = Modifier,
-    maxRows: Int = 3,
-    title: String = "福袋内容依据 · 直播间弹幕",
-) {
-    if (evidence.isEmpty()) return
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(SurfaceVariant)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                Icons.Rounded.ChatBubbleOutline,
-                contentDescription = null,
-                tint = DouyinCyan,
-                modifier = Modifier.size(14.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = title,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("来自直播间公屏", fontSize = 10.sp, color = TextTertiary)
-        }
-        evidence.take(maxRows).forEach { item ->
-            Row(verticalAlignment = Alignment.Top) {
-                if (item.isCondition) {
-                    Text(
-                        text = "参与条件",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DouyinRed,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(DouyinRed.copy(alpha = 0.12f))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                }
-                Text(
-                    text = if (item.isCondition) {
-                        item.content
-                    } else {
-                        "${item.nickname.ifEmpty { "观众" }}：${item.content}"
-                    },
-                    fontSize = 12.sp,
-                    color = if (item.isCondition) TextPrimary else TextSecondary,
-                    fontWeight = if (item.isCondition) FontWeight.SemiBold else FontWeight.Normal,
-                    lineHeight = 17.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
     }
 }
 

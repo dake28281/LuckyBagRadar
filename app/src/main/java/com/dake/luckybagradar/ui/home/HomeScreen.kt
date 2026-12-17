@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
-import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -57,7 +56,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dake.luckybagradar.data.BagStatus
-import com.dake.luckybagradar.data.ChatEvidence
 import com.dake.luckybagradar.data.LiveRoom
 import com.dake.luckybagradar.data.LuckyBag
 import com.dake.luckybagradar.data.PrizeCategory
@@ -73,7 +71,6 @@ import com.dake.luckybagradar.ui.components.SuperBagBadge
 import com.dake.luckybagradar.ui.components.ThinDivider
 import com.dake.luckybagradar.ui.theme.Amber
 import com.dake.luckybagradar.ui.theme.Bg
-import com.dake.luckybagradar.ui.theme.DouyinCyan
 import com.dake.luckybagradar.ui.theme.DouyinRed
 import com.dake.luckybagradar.ui.theme.Green
 import com.dake.luckybagradar.ui.theme.Outline
@@ -580,11 +577,10 @@ private fun RoomCard(
             .filter { it.status == BagStatus.ONGOING }
             .sortedBy { if (it.detailAvailable) it.endTimeMillis else Long.MAX_VALUE }
         val ongoingWithDetail = ongoing.filter { it.detailAvailable && it.endTimeMillis > 0 }
-        // 福袋内容依据：仅展示弹幕中的参与条件类弹幕（如“发送弹幕 xx 参与抽奖”）
-        val primaryChat = ongoing
-            .flatMap { it.chatEvidence }
-            .distinctBy { it.content }
-            .firstOrNull { it.isCondition }
+        // 明细未读取到时，只要 Feed / 分区 / 进房接口返回了真实开奖时间，也展示开奖倒计时
+        val firstTimed = ongoing
+            .filter { it.endTimeMillis > now }
+            .minByOrNull { it.endTimeMillis }
         if (ongoing.isNotEmpty()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -593,28 +589,15 @@ private fun RoomCard(
                 if (ongoing.any { it.isSuper }) {
                     SuperBagBadge()
                 }
-                if (ongoingWithDetail.isNotEmpty()) {
-                    CountdownPill(remainingMillis = ongoingWithDetail.first().endTimeMillis - now)
-                    InfoPill(
-                        icon = Icons.Rounded.CardGiftcard,
-                        text = "${ongoing.size} 个福袋进行中",
-                        tint = Amber,
-                    )
-                } else if (primaryChat != null) {
-                    // 明细未返回，但已从弹幕读取到福袋参与条件
-                    InfoPill(
-                        icon = Icons.Rounded.ChatBubbleOutline,
-                        text = "福袋内容来自弹幕",
-                        tint = DouyinCyan,
-                    )
-                    RetryDetailChip(retrying = retrying, onClick = onRetryDetail)
-                } else {
-                    // 真实数据未读取到福袋明细：不伪造倒计时，提供“重新读取”
-                    InfoPill(
-                        icon = Icons.Rounded.CardGiftcard,
-                        text = "福袋内容未读取到",
-                        tint = Amber,
-                    )
+                if (firstTimed != null) {
+                    CountdownPill(remainingMillis = firstTimed.endTimeMillis - now)
+                }
+                InfoPill(
+                    icon = Icons.Rounded.CardGiftcard,
+                    text = if (ongoingWithDetail.isEmpty()) "奖品待读取" else "${ongoing.size} 个福袋进行中",
+                    tint = Amber,
+                )
+                if (ongoingWithDetail.isEmpty()) {
                     RetryDetailChip(retrying = retrying, onClick = onRetryDetail)
                 }
             }
@@ -635,15 +618,13 @@ private fun RoomCard(
                         Text("+${ongoingWithDetail.size - 2}", fontSize = 11.sp, color = TextSecondary)
                     }
                 }
-                if (primaryChat != null) {
-                    Spacer(Modifier.height(6.dp))
-                    ChatEvidenceLine(primaryChat)
-                }
-            } else if (primaryChat != null) {
-                ChatEvidenceLine(primaryChat)
             } else {
                 Text(
-                    text = "重新读取成功后将在此展示福袋奖品与开奖倒计时",
+                    text = if (firstTimed != null) {
+                        "已读取到开奖倒计时，奖品与参与人数暂未返回"
+                    } else {
+                        "福袋内容未读取到，重新读取成功后将展示奖品与开奖倒计时"
+                    },
                     fontSize = 11.sp,
                     color = TextTertiary,
                     maxLines = 1,
@@ -672,36 +653,6 @@ private fun RoomCard(
                 }
             }
         }
-    }
-}
-
-/** 列表卡片上的弹幕依据行 */
-@Composable
-private fun ChatEvidenceLine(item: ChatEvidence) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(SurfaceVariant)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            Icons.Rounded.ChatBubbleOutline,
-            contentDescription = null,
-            tint = DouyinCyan,
-            modifier = Modifier.size(12.dp),
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = "弹幕${if (item.isCondition) "参与条件" else ""}：${item.content}",
-            fontSize = 11.sp,
-            color = if (item.isCondition) TextPrimary else TextSecondary,
-            fontWeight = if (item.isCondition) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            lineHeight = 15.sp,
-        )
     }
 }
 

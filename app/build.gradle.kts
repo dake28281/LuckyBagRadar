@@ -30,8 +30,8 @@ android {
         applicationId = "com.dake.luckybagradar"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 8
+        versionName = "0.8.0"
 
         // true：默认使用抖音直播网页端实时数据（失败自动回退演示数据）；false：仅使用内置演示数据
         buildConfigField("boolean", "USE_REAL_DOUYIN_DATA", "true")

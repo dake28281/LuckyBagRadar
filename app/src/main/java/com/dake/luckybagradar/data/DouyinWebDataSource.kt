@@ -5,8 +5,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,16 +20,18 @@ import java.util.concurrent.TimeUnit
  *
  * 搜寻规则（多路发现 + 分类定向搜索）：
  * 1. **推荐 Feed**：并行拉取多轮 `GET /webcast/feed/`，找出 `has_ongoing_lottery == true` 的直播间；
- * 2. **内容分区页**：抓取 `https://live.douyin.com/categorynew/{分区}` 的 SSR 数据，
+ * 2. **直播分区接口**：请求 `GET /webcast/web/partition/detail/room/v2/`（带 `a_bogus` 签名），
  *    覆盖聊天 / 音乐 / 游戏 / 二次元 / 舞蹈 / 文化 / 生活 / 运动 8 个分区，
- *    从页面内嵌房间数据中筛选正在发福袋的直播间（结果按 TTL 缓存，减少流量）；
+ *    从结构化房间数据中筛选正在发福袋的直播间；接口失败时回退分区页 SSR；
  * 3. **关键词搜索**：登录态下请求 `https://www.douyin.com/aweme/v1/web/live/search/`（带 `a_bogus` 签名），
  *    按关键词（如“美妆 福袋”“超级福袋”）定向搜索相关直播间；搜索结果中未携带福袋信号的房间
  *    会用 `lottery_info` 复核，确认正在进行才展示。
  *
  * 福袋明细：
- * - `GET /webcast/lottery/melon/lottery_info/` 获取奖品、开奖时间、参与人数、参与条件等，
- *   需要登录态 Cookie + `msToken`/`a_bogus` + `Referer: https://live.douyin.com/<webRid>`；
+ * - 首选 `GET /webcast/lottery/melon/lottery_info/` 获取奖品、开奖时间、参与人数、参与条件等；
+ * - 未返回明细时回退 `GET /webcast/room/web/enter/`，检查进房响应内嵌的福袋对象；
+ * - 两者均携带 `msToken`/`a_bogus` 与房间 Referer，并复用 App 内登录态 Cookie；
+ * - Feed / 分区接口如返回 `lottery_finish_time`，可在无完整明细时单独展示真实开奖倒计时；
  * - 福袋类型识别：接口标记 / 文本含“超级福袋”，或电商直播间（带货）内的抽奖，标记为超级福袋；
  * - 未登录或接口不返回明细时，只生成 `detailAvailable = false` 的福袋占位，不伪造任何数字。
  */
@@ -53,9 +53,6 @@ class DouyinWebDataSource(
         var detail: LuckyBag? = null,
         var detailAt: Long = 0L,
         var lastAttemptAt: Long = 0L,
-        /** 最近一次从直播间弹幕中提取的福袋内容依据 */
-        var chatEvidence: List<ChatEvidence> = emptyList(),
-        var chatAt: Long = 0L,
     )
 
     private data class BuiltRoom(
@@ -63,19 +60,11 @@ class DouyinWebDataSource(
         val bag: LuckyBag,
         val freshDetail: Boolean,
         val attempted: Boolean,
-        val chatEvidence: List<ChatEvidence> = emptyList(),
-        val chatUpdated: Boolean = false,
     )
 
     private val cacheLock = Any()
     private val cache = LinkedHashMap<String, CachedRoom>()
     private var lastCookie: String? = null
-
-    /** 弹幕接口需要的 ttwid（未登录时也可从首页 Set-Cookie 获取），内存缓存 */
-    private var cachedTtwid: String? = null
-    private var cachedTtwidAt: Long = 0L
-    /** 限制弹幕接口并发数，避免一次刷新对数十个直播间同时发起大量请求 */
-    private val chatSemaphore = Semaphore(4)
 
     /** 内容分区页抓取结果缓存（减少重复下载大页面） */
     private var categorySnapshots: List<RoomSnapshot> = emptyList()
@@ -120,8 +109,6 @@ class DouyinWebDataSource(
                     it.detail = null
                     it.detailAt = 0L
                     it.lastAttemptAt = 0L
-                    it.chatEvidence = emptyList()
-                    it.chatAt = 0L
                 }
             }
         }
@@ -139,10 +126,20 @@ class DouyinWebDataSource(
                             fansCount = if (snapshot.fansCount > 0) snapshot.fansCount else old.snapshot.fansCount,
                             onlineCount = if (snapshot.onlineCount > 0) snapshot.onlineCount else old.snapshot.onlineCount,
                             isEcommerce = old.snapshot.isEcommerce || snapshot.isEcommerce,
+                            lotteryFinishMillis = if (snapshot.lotteryFinishMillis > 0) {
+                                snapshot.lotteryFinishMillis
+                            } else {
+                                old.snapshot.lotteryFinishMillis
+                            },
                         )
                     } else {
                         snapshot.copy(
                             signalKnown = old.snapshot.signalKnown || snapshot.signalKnown,
+                            lotteryFinishMillis = if (snapshot.lotteryFinishMillis > 0) {
+                                snapshot.lotteryFinishMillis
+                            } else {
+                                old.snapshot.lotteryFinishMillis
+                            },
                         )
                     }
                     cache[id] = old.copy(snapshot = merged, lastSeenAt = now)
@@ -180,24 +177,8 @@ class DouyinWebDataSource(
                     if (shouldFetch) {
                         fetched = runCatching { fetchLotteryBag(snapshot, now, cookie) }.getOrNull()
                     }
-                    // 福袋内容依据：从直播间弹幕中提取参与条件（未登录也可读取）
-                    // 当轮发现的房间 45s 刷新一次，其余已确认房间首次读取后 3 分钟刷新一次
-                    val chatInterval = if (inFeed) CHAT_REFRESH_MS else CHAT_STALE_MS
-                    val needChat = (inFeed || shouldFetch || snapshot.signalKnown) &&
-                        now - cached.chatAt > chatInterval
-                    val freshChats = if (needChat) {
-                        chatSemaphore.withPermit {
-                            runCatching { fetchRoomChats(snapshot, cookie, now) }.getOrDefault(emptyList())
-                        }
-                    } else {
-                        emptyList()
-                    }
-                    val chatEvidence = if (freshChats.isNotEmpty()) freshChats else cached.chatEvidence
-                    val chatUpdated = freshChats.isNotEmpty()
                     val cachedBag = cached.detail?.let { bag ->
-                        if (bag.status == BagStatus.ONGOING && bag.detailAvailable &&
-                            bag.endTimeMillis in 1 until now
-                        ) {
+                        if (bag.status == BagStatus.ONGOING && bag.endTimeMillis in 1 until now) {
                             bag.copy(status = BagStatus.DRAWN)
                         } else {
                             bag
@@ -209,20 +190,16 @@ class DouyinWebDataSource(
                         if (!snapshot.signalKnown) return@async null
                         BuiltRoom(
                             snapshot = snapshot,
-                            bag = attachChatEvidence(unknownDetailBag(snapshot, now), chatEvidence),
+                            bag = unknownDetailBag(snapshot, now),
                             freshDetail = false,
                             attempted = shouldFetch,
-                            chatEvidence = chatEvidence,
-                            chatUpdated = chatUpdated,
                         )
                     } else {
                         BuiltRoom(
                             snapshot = snapshot,
-                            bag = attachChatEvidence(resolved, chatEvidence),
+                            bag = resolved,
                             freshDetail = fetched != null,
                             attempted = shouldFetch,
-                            chatEvidence = chatEvidence,
-                            chatUpdated = chatUpdated,
                         )
                     }
                 }
@@ -237,10 +214,6 @@ class DouyinWebDataSource(
                 val entry = cache[snapshot.roomId]
                 if (entry != null) {
                     if (item.attempted) entry.lastAttemptAt = now
-                    if (item.chatUpdated && item.chatEvidence.isNotEmpty()) {
-                        entry.chatEvidence = item.chatEvidence
-                        entry.chatAt = now
-                    }
                     if (item.freshDetail && bag.detailAvailable) {
                         entry.detail = bag
                         entry.detailAt = now
@@ -264,38 +237,24 @@ class DouyinWebDataSource(
         result.sortedByDescending { it.onlineCount }
     }
 
-    /**
-     * 强制重新读取指定直播间的福袋明细（忽略缓存间隔），跳过缓存直接请求 lottery_info 与直播间弹幕。
-     * 即使 lottery_info 未返回明细，只要从弹幕里读到福袋参与条件/内容，也会返回带弹幕依据的房间。
-     */
+    /** 强制重新读取指定直播间的福袋明细：依次尝试福袋接口与进房接口，忽略缓存间隔。 */
     override suspend fun refreshRoomDetail(roomId: String): LiveRoom? = withContext(Dispatchers.IO) {
         val now = clock()
         val cookie = cookieProvider().trim()
         val snapshot = synchronized(cacheLock) { cache[roomId]?.snapshot } ?: return@withContext null
-        val chats = runCatching { fetchRoomChats(snapshot, cookie, now) }.getOrDefault(emptyList())
-        val fetched = runCatching { fetchLotteryBag(snapshot, now, cookie, chats) }.getOrNull()
-        val bag = when {
-            fetched != null -> fetched
-            chats.isNotEmpty() -> attachChatEvidence(unknownDetailBag(snapshot, now), chats)
-            else -> return@withContext null
-        }
-        val hasDetail = bag.detailAvailable
+        val bag = runCatching { fetchLotteryBag(snapshot, now, cookie) }.getOrNull()
+            ?: return@withContext null
+        if (!bag.detailAvailable) return@withContext null
         synchronized(cacheLock) {
             val entry = cache[roomId] ?: return@withContext null
-            if (hasDetail) {
-                entry.detail = bag
-                entry.detailAt = now
-                if (!entry.snapshot.signalKnown) {
-                    entry.snapshot = entry.snapshot.copy(signalKnown = true)
-                }
-            }
-            if (chats.isNotEmpty()) {
-                entry.chatEvidence = chats
-                entry.chatAt = now
-            }
+            entry.detail = bag
+            entry.detailAt = now
             entry.lastAttemptAt = now
+            if (!entry.snapshot.signalKnown) {
+                entry.snapshot = entry.snapshot.copy(signalKnown = true)
+            }
         }
-        buildLiveRoom(snapshot.copy(signalKnown = snapshot.signalKnown || hasDetail), bag)
+        buildLiveRoom(snapshot.copy(signalKnown = true), bag)
     }
 
     /** 并行分批拉取 Feed，仅保留带进行中福袋的房间快照 */
@@ -322,11 +281,39 @@ class DouyinWebDataSource(
         return snapshots
     }
 
-    /** 抓取内容分区页（带内存缓存），解析其中正在发福袋的直播间 */
+    /** 优先读取结构化分区接口；接口不可用时回退分区页 SSR，结果统一缓存。 */
     private suspend fun fetchCategorySnapshots(now: Long, cookie: String): List<RoomSnapshot> {
-        if (categorySnapshots.isNotEmpty() && now - categoryFetchedAt < CATEGORY_DISCOVERY_TTL_MS) {
+        if (categoryFetchedAt > 0L && now - categoryFetchedAt < CATEGORY_DISCOVERY_TTL_MS) {
             return categorySnapshots
         }
+        val fetched = LinkedHashMap<String, RoomSnapshot>()
+        var anyOk = false
+        coroutineScope {
+            CATEGORY_IDS.chunked(batchSize.coerceAtLeast(1)).forEach { chunk ->
+                chunk.map { id ->
+                    async {
+                        val signedUrl = ABogus.signUrl(partitionUrl(id), cookie, userAgent)
+                        runCatching { getBody(signedUrl, REFERER_HOME, cookie) }.getOrNull()
+                    }
+                }.awaitAll().forEach { body ->
+                    if (body == null) return@forEach
+                    anyOk = true
+                    parsePartitionRooms(body).forEach { snapshot ->
+                        fetched.putIfAbsent(snapshot.roomId, snapshot)
+                    }
+                }
+            }
+        }
+        if (!anyOk) {
+            return fetchCategorySnapshotsFromPages(now, cookie)
+        }
+        categorySnapshots = fetched.values.toList()
+        categoryFetchedAt = now
+        return categorySnapshots
+    }
+
+    /** 分区接口不可用时的兼容通道：抓取 categorynew 页面内嵌 SSR 数据。 */
+    private suspend fun fetchCategorySnapshotsFromPages(now: Long, cookie: String): List<RoomSnapshot> {
         val fetched = LinkedHashMap<String, RoomSnapshot>()
         var anyOk = false
         coroutineScope {
@@ -385,12 +372,13 @@ class DouyinWebDataSource(
         snapshot: RoomSnapshot,
         now: Long,
         cookie: String,
-        chatEvidence: List<ChatEvidence> = emptyList(),
     ): LuckyBag? {
         val referer = "$REFERER_HOME${snapshot.webRid}"
         val msToken = ABogus.extractMsToken(cookie) ?: ABogus.randomMsToken()
         // 请求 query 中的 msToken 与 Cookie 保持一致，避免被平台判定为无效请求
         val requestCookie = upsertCookie(cookie, "msToken", msToken)
+
+        // 来源一：福袋专用接口。两种 query_from 对应网页端不同入口。
         for (queryFrom in intArrayOf(1, 0)) {
             val signedUrl = ABogus.signUrl(
                 lotteryUrl(snapshot.roomId, queryFrom),
@@ -399,84 +387,58 @@ class DouyinWebDataSource(
                 msTokenOverride = msToken,
             )
             val body = runCatching { getBody(signedUrl, referer, requestCookie) }.getOrNull() ?: continue
-            val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
-            if (root.optInt("status_code", 0) != 0) continue
-            val data = root.optJSONObject("data") ?: continue
-            val info = findLotteryInfo(data, now) ?: continue
-            val serverNow = root.optJSONObject("extra")?.optLong("now", 0L)?.takeIf { it > 0 }
-            val bag = parseLotteryBag(info, snapshot, now, serverNow, chatEvidence)
+            val bag = parseLotteryResponse(body, snapshot, now)
             if (bag != null) return bag
         }
-        return null
+
+        // 来源二：进房接口。部分版本会把 lottery_info 内嵌在进房响应中；
+        // 不读取弹幕，也不把进房接口中的普通文本当作福袋内容。
+        val enterUrl = ABogus.signUrl(
+            enterRoomUrl(snapshot),
+            requestCookie,
+            userAgent,
+            msTokenOverride = msToken,
+        )
+        val enterBody = runCatching { getBody(enterUrl, referer, requestCookie) }.getOrNull()
+            ?: return null
+        return parseLotteryResponse(enterBody, snapshot, now)
     }
 
-    /**
-     * 拉取直播间公屏弹幕并提取福袋内容依据。
-     * 接口：`GET /webcast/im/fetch/?resp_content_type=protobuf...`，响应为 protobuf 二进制；
-     * 未登录时仅需 ttwid 即可读取（首次访问首页从 Set-Cookie 获取）。
-     */
-    private fun fetchRoomChats(snapshot: RoomSnapshot, cookie: String, now: Long): List<ChatEvidence> {
-        val requestCookie = ensureTtwid(cookie, now)
-        val referer = "$REFERER_HOME${snapshot.webRid}"
-        val raw = getBytes(imFetchUrl(snapshot.roomId), referer, requestCookie)
-        return selectChatEvidence(parseImChats(raw))
-    }
-
-    /** 确保请求携带 ttwid：优先用登录态 Cookie，其次内存缓存，最后访问首页获取 */
-    private fun ensureTtwid(cookie: String, now: Long): String {
-        if (cookie.contains("ttwid=")) return cookie
-        val cached = cachedTtwid
-        if (cached != null && now - cachedTtwidAt < TTWID_TTL_MS) {
-            return if (cookie.isEmpty()) cached else "$cookie; $cached"
+    private fun parseLotteryResponse(body: String, snapshot: RoomSnapshot, now: Long): LuckyBag? {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (root.optInt("status_code", 0) != 0) return null
+        val data = root.optJSONObject("data") ?: return null
+        val serverNow = root.optJSONObject("extra")?.optLong("now", 0L)?.takeIf { it > 0 }
+        val info = findLotteryInfo(data, now)
+        if (info != null) {
+            return parseLotteryBag(info, snapshot, now, serverNow)
         }
-        val fetched = runCatching { fetchTtwidCookie() }.getOrNull()
-        if (!fetched.isNullOrEmpty()) {
-            cachedTtwid = fetched
-            cachedTtwidAt = now
-            return if (cookie.isEmpty()) fetched else "$cookie; $fetched"
-        }
-        return cookie
+        // 没有完整 lottery_info 时，回退读取响应内嵌的真实开奖时间（如 Feed / 分区 / 进房接口）
+        val finishMillis = findLotteryFinishMillis(data) ?: return null
+        if (finishMillis <= now) return null
+        return unknownDetailBag(snapshot, now).copy(
+            endTimeMillis = finishMillis,
+            prizeDesc = "已读取到开奖倒计时，奖品与参与人数暂未返回",
+        )
     }
 
-    private fun fetchTtwidCookie(): String? {
-        val request = Request.Builder()
-            .url(REFERER_HOME)
-            .header("User-Agent", userAgent)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            return response.headers("Set-Cookie").firstNotNullOfOrNull { header ->
-                val pair = header.substringBefore(';').trim()
-                pair.takeIf { it.startsWith("ttwid=") && it.length > "ttwid=".length }
+    /** 递归查找响应中的 `lottery_finish_time`（秒或毫秒），返回毫秒时间戳 */
+    private fun findLotteryFinishMillis(obj: Any?, depth: Int = 0): Long? {
+        if (depth > 8) return null
+        when (obj) {
+            is JSONObject -> {
+                val raw = obj.optLong("lottery_finish_time", 0L)
+                if (raw > 0L) return if (raw < 100_000_000_000L) raw * 1000L else raw
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    findLotteryFinishMillis(obj.opt(keys.next()), depth + 1)?.let { return it }
+                }
+            }
+            is JSONArray -> for (i in 0 until obj.length()) {
+                findLotteryFinishMillis(obj.opt(i), depth + 1)?.let { return it }
             }
         }
-    }
-
-    private fun attachChatEvidence(bag: LuckyBag, chats: List<ChatEvidence>): LuckyBag {
-        if (chats.isEmpty()) return bag
-        val conditionChat = chats.firstOrNull { it.isCondition }
-        val inferred = conditionChat?.condition?.takeIf { it != JoinCondition.ANYONE }
-        if (!bag.detailAvailable) {
-            // 未识别到参与条件类弹幕时，不把普通闲聊当作福袋内容，仅保留弹幕列表供详情页展示
-            if (conditionChat == null) return bag.copy(chatEvidence = chats)
-            return bag.copy(
-                prizeDesc = "弹幕参与条件：${extractChatCondition(conditionChat.content)}",
-                condition = inferred ?: bag.condition,
-                chatEvidence = chats,
-            )
-        }
-        val condition = if (bag.condition == JoinCondition.ANYONE && inferred != null) inferred else bag.condition
-        val conditionText = conditionChat?.let { extractChatCondition(it.content) }
-        val desc = if (!conditionText.isNullOrEmpty() &&
-            !bag.prizeDesc.contains("弹幕条件") && !bag.prizeDesc.contains("口令：")
-        ) {
-            "${bag.prizeDesc} · 弹幕条件：$conditionText"
-        } else {
-            bag.prizeDesc
-        }
-        return bag.copy(condition = condition, prizeDesc = desc, chatEvidence = chats)
+        return null
     }
 
     private fun upsertCookie(cookie: String, name: String, value: String): String {
@@ -531,22 +493,30 @@ class DouyinWebDataSource(
         }
     }
 
-    private fun unknownDetailBag(snapshot: RoomSnapshot, now: Long): LuckyBag = LuckyBag(
-        id = "dy-${snapshot.roomId}-signal",
-        prizeName = if (snapshot.isEcommerce) "超级福袋进行中" else "福袋进行中",
-        prizeDesc = "福袋内容未读取到，可点击重新读取或进入直播间查看",
-        category = PrizeCategory.OTHER,
-        totalCount = 0,
-        participants = 0,
-        startTimeMillis = now,
-        endTimeMillis = 0,
-        condition = JoinCondition.ANYONE,
-        status = BagStatus.ONGOING,
-        winners = emptyList(),
-        detailAvailable = false,
-        // 电商直播间使用超级福袋替代实物福袋；无明细时依旧给出类型标记
-        isSuper = snapshot.isEcommerce,
-    )
+    private fun unknownDetailBag(snapshot: RoomSnapshot, now: Long): LuckyBag {
+        // Feed / 分区接口偶尔会直接返回开奖时间；只展示该真实字段，不据此伪造奖品或人数。
+        val countdownMillis = snapshot.lotteryFinishMillis.takeIf { it > now } ?: 0L
+        return LuckyBag(
+            id = "dy-${snapshot.roomId}-signal",
+            prizeName = if (snapshot.isEcommerce) "超级福袋进行中" else "福袋进行中",
+            prizeDesc = if (countdownMillis > 0) {
+                "已读取到开奖倒计时，奖品与参与人数暂未返回"
+            } else {
+                "福袋内容未读取到，可点击重新读取或进入直播间查看"
+            },
+            category = PrizeCategory.OTHER,
+            totalCount = 0,
+            participants = 0,
+            startTimeMillis = now,
+            endTimeMillis = countdownMillis,
+            condition = JoinCondition.ANYONE,
+            status = BagStatus.ONGOING,
+            winners = emptyList(),
+            detailAvailable = false,
+            // 电商直播间使用超级福袋替代实物福袋；无明细时依旧给出类型标记
+            isSuper = snapshot.isEcommerce,
+        )
+    }
 
     private fun getBody(url: String, referer: String, cookie: String): String {
         var lastError: Exception? = null
@@ -577,43 +547,6 @@ class DouyinWebDataSource(
         throw lastError ?: IOException("请求失败")
     }
 
-    /** 请求二进制响应（弹幕接口返回 protobuf） */
-    private fun getBytes(url: String, referer: String, cookie: String): ByteArray {
-        var lastError: Exception? = null
-        repeat(2) { attempt ->
-            try {
-                val builder = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", userAgent)
-                    .header("Referer", referer)
-                    .header("Accept", "*/*")
-                    .header("Accept-Language", "zh-CN,zh;q=0.9")
-                if (cookie.isNotEmpty()) {
-                    builder.header("Cookie", cookie)
-                }
-                client.newCall(builder.build()).execute().use { response ->
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                    val bytes = response.body?.bytes()
-                    if (bytes != null && bytes.isNotEmpty()) return bytes
-                    lastError = IOException("空响应")
-                }
-            } catch (e: IOException) {
-                lastError = e
-            }
-            if (attempt == 0) Thread.sleep(350)
-        }
-        throw lastError ?: IOException("请求失败")
-    }
-
-    private fun imFetchUrl(roomId: String): String = "$REFERER_HOME" +
-        "webcast/im/fetch/?resp_content_type=protobuf&did_rule=3&device_id=&app_name=douyin_web" +
-        "&endpoint=live_pc&support_wrds=1&user_unique_id=&identity=audience&need_persist_msg_count=15" +
-        "&insert_task_id=&live_reason=&room_id=$roomId&version_code=180800&last_rtt=0&live_id=1" +
-        "&aid=6383&fetch_rule=1&cursor=&internal_ext=&device_platform=web&cookie_enabled=true" +
-        "&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32" +
-        "&browser_name=Mozilla&browser_version=" + URLEncoder.encode(userAgent, "UTF-8") +
-        "&browser_online=true&tz_name=Asia/Shanghai"
-
     private fun feedUrl(): String = "$REFERER_HOME" +
         "webcast/feed/?aid=6383&app_name=douyin_web&live_id=1&device_platform=web&language=zh-CN" +
         "&browser_language=zh-CN&enter_from=page_refresh&cookie_enabled=true&screen_width=2560" +
@@ -623,6 +556,19 @@ class DouyinWebDataSource(
         "&enter_source=web_homepage_hot_web_live_card&source_key=web_homepage_hot_web_live_card"
 
     private fun categoryUrl(categoryId: String): String = "$REFERER_HOME" + "categorynew/$categoryId"
+
+    private fun partitionUrl(categoryId: String): String {
+        val partition = categoryId.substringAfter('_', categoryId)
+        return "$REFERER_HOME" + "webcast/web/partition/detail/room/v2/?aid=6383" +
+            "&app_name=douyin_web&live_id=1&device_platform=web&count=15&offset=0" +
+            "&partition=$partition&partition_type=${categoryId.substringBefore('_', "4")}"
+    }
+
+    private fun enterRoomUrl(snapshot: RoomSnapshot): String = "$REFERER_HOME" +
+        "webcast/room/web/enter/?aid=6383&app_name=douyin_web&live_id=1&device_platform=web" +
+        "&language=zh-CN&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080" +
+        "&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=131.0.0.0" +
+        "&room_id=${snapshot.roomId}&web_rid=${snapshot.webRid}"
 
     private fun searchUrl(keyword: String): String {
         val kw = URLEncoder.encode(keyword, "UTF-8").replace("+", "%20")
@@ -656,15 +602,6 @@ class DouyinWebDataSource(
         private const val DETAIL_RETRY_MS = 25 * 1000L
         private const val DRAWN_KEEP_MS = 2 * 60 * 1000L
 
-        /** 直播间弹幕（福袋内容依据）刷新间隔：避免每次刷新都对同一房间重复请求 */
-        private const val CHAT_REFRESH_MS = 45 * 1000L
-        /** 非当轮发现的缓存房间弹幕刷新间隔 */
-        private const val CHAT_STALE_MS = 3 * 60 * 1000L
-        /** ttwid 内存缓存时间 */
-        private const val TTWID_TTL_MS = 30 * 60 * 1000L
-        /** 每个福袋最多保留的弹幕依据条数 */
-        private const val MAX_CHAT_EVIDENCE = 5
-
         /** 内容分区页抓取结果缓存时间 */
         private const val CATEGORY_DISCOVERY_TTL_MS = 15 * 60 * 1000L
         internal val CATEGORY_IDS = listOf("4_101", "4_102", "4_103", "4_104", "4_105", "4_106", "4_107", "4_108")
@@ -687,8 +624,10 @@ class DouyinWebDataSource(
             val onlineCount: Long,
             /** 是否电商（带货）直播间：用于识别超级福袋 */
             val isEcommerce: Boolean = false,
-            /** 是否已由接口确认“正在发福袋”；关键词搜索候选为 false，需明细复核 */
-            val signalKnown: Boolean = true,
+        /** 是否已由接口确认“正在发福袋”；关键词搜索候选为 false，需明细复核 */
+        val signalKnown: Boolean = true,
+        /** Feed / 分区接口直接返回的开奖时间（毫秒），没有则为 0 */
+        val lotteryFinishMillis: Long = 0L,
         )
 
         /** 解析 Feed JSON，仅返回 `has_ongoing_lottery` 为真的直播间 */
@@ -705,6 +644,23 @@ class DouyinWebDataSource(
                 snapshotFromRoom(room, webRidOverride = null)?.let { result.add(it) }
             }
             return result
+        }
+
+        /** 解析结构化分区接口，仅保留明确带进行中福袋信号的房间。 */
+        internal fun parsePartitionRooms(json: String): List<RoomSnapshot> {
+            val root = runCatching { JSONObject(json) }.getOrNull() ?: return emptyList()
+            if (root.optInt("status_code", 0) != 0) return emptyList()
+            val items = root.optJSONObject("data")?.optJSONArray("data") ?: return emptyList()
+            val result = LinkedHashMap<String, RoomSnapshot>()
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val room = item.optJSONObject("room") ?: continue
+                val webRid = item.optString("web_rid").takeIf { it.matches(DIGITS) }
+                    ?: item.optString("uniq_id").takeIf { it.matches(DIGITS) }
+                val snapshot = snapshotFromRoom(room, webRidOverride = webRid) ?: continue
+                if (snapshot.signalKnown) result.putIfAbsent(snapshot.roomId, snapshot)
+            }
+            return result.values.toList()
         }
 
         /**
@@ -853,6 +809,7 @@ class DouyinWebDataSource(
                 onlineCount = online,
                 isEcommerce = ecommerce,
                 signalKnown = benefit != null,
+                lotteryFinishMillis = normalizeEpochMillis(room.optLong("lottery_finish_time", 0L)),
             )
         }
 
@@ -891,7 +848,6 @@ class DouyinWebDataSource(
             snapshot: RoomSnapshot,
             now: Long,
             serverNowMillis: Long? = null,
-            chatEvidence: List<ChatEvidence> = emptyList(),
         ): LuckyBag? {
             val currentSeconds = info.optLong("current_time", 0L).takeIf { it > 0L }
                 ?: serverNowMillis?.let { it / 1000L }
@@ -917,26 +873,15 @@ class DouyinWebDataSource(
             val participants = info.optInt("candidate_num", 0).coerceAtLeast(0)
             val conditions = info.optJSONArray("conditions")
             val conditionInfo = parseCondition(conditions)
-            // 弹幕中的福袋参与条件：接口未返回口令/参与方式时，以弹幕内容作为依据补充
-            val chatConditionChat = chatEvidence.firstOrNull { it.isCondition }
-            val chatConditionText = chatConditionChat?.let { extractChatCondition(it.content) }
             val desc = buildString {
                 if (prizeDesc.isNotEmpty()) append(prizeDesc)
                 if (conditionInfo.second.isNotEmpty()) {
                     if (isNotEmpty()) append(" · ")
                     append("口令：").append(conditionInfo.second)
-                } else if (!chatConditionText.isNullOrEmpty()) {
-                    if (isNotEmpty()) append(" · ")
-                    append("弹幕条件：").append(chatConditionText)
                 }
                 if (isEmpty()) append("点击福袋参与抽奖")
             }
-            val condition = when {
-                conditionInfo.first != JoinCondition.ANYONE -> conditionInfo.first
-                chatConditionChat?.condition != null &&
-                    chatConditionChat.condition != JoinCondition.ANYONE -> chatConditionChat.condition
-                else -> conditionInfo.first
-            }
+            val condition = conditionInfo.first
             val lotteryId = info.optString("lottery_id_str")
                 .ifEmpty { info.optLong("lottery_id", 0L).takeIf { it > 0 }?.toString().orEmpty() }
                 .ifEmpty { "${snapshot.roomId}-$drawSeconds" }
@@ -957,112 +902,7 @@ class DouyinWebDataSource(
                 winners = winners,
                 detailAvailable = true,
                 isSuper = isSuper,
-                chatEvidence = chatEvidence,
             )
-        }
-
-        /**
-         * 解析 `webcast/im/fetch/` 的 protobuf 响应，提取其中的公屏弹幕
-         * （`WebcastChatMessage`：payload 字段 2 为用户、字段 3 为弹幕文本；用户字段 3 为昵称）。
-         */
-        internal fun parseImChats(raw: ByteArray): List<ChatEvidence> {
-            val root = ProtoReader.parse(raw)
-            val result = ArrayList<ChatEvidence>()
-            for (msgBytes in ProtoReader.bytes(root, 1)) {
-                val envelope = ProtoReader.parse(msgBytes)
-                val method = ProtoReader.firstString(envelope, 1) ?: continue
-                if (method != "WebcastChatMessage") continue
-                val payloadBytes = ProtoReader.firstBytes(envelope, 2) ?: continue
-                val payload = ProtoReader.maybeGunzip(payloadBytes)
-                val chat = ProtoReader.parse(payload)
-                val content = ProtoReader.firstString(chat, 3)?.trim().orEmpty()
-                if (content.isEmpty() || content.length > 120) continue
-                val nickname = ProtoReader.firstBytes(chat, 2)
-                    ?.let { ProtoReader.firstString(ProtoReader.parse(it), 3) }
-                    ?.trim().orEmpty()
-                    .ifEmpty { "观众" }
-                result.add(chatEvidenceFrom(nickname, content))
-            }
-            return result
-        }
-
-        /** 将一条弹幕转为福袋内容依据，并判断是否属于参与条件类弹幕 */
-        internal fun chatEvidenceFrom(nickname: String, content: String): ChatEvidence {
-            val isCondition = isConditionChat(content)
-            return ChatEvidence(
-                nickname = nickname,
-                content = content.trim(),
-                isCondition = isCondition,
-                condition = if (isCondition) inferConditionFromChat(content) else null,
-            )
-        }
-
-        /** 判断弹幕是否在说明福袋参与条件（如“发送弹幕 xx 参与抽奖”“口令：xx”） */
-        internal fun isConditionChat(content: String): Boolean {
-            val c = content.trim()
-            if (c.length < 2) return false
-            if (c.contains("口令") || c.contains("暗号")) return true
-            if (c.contains("发送弹幕") || c.contains("发弹幕") || c.contains("刷弹幕")) return true
-            if (Regex("(参与条件|参与方式|抽奖规则|抽奖条件|福袋规则)").containsMatchIn(c)) return true
-            val aboutBag = c.contains("福袋") || c.contains("抽奖") || c.contains("奖品") || c.contains("开奖")
-            val aboutRule = c.contains("参与") || c.contains("关注") || c.contains("点赞") ||
-                c.contains("粉丝团") || c.contains("评论") || c.contains("分享") ||
-                Regex("(扣|打|发|刷)\\s*[0-9１一]").containsMatchIn(c)
-            return aboutBag && aboutRule
-        }
-
-        /** 从参与条件弹幕中提取具体口令/内容（如“发送弹幕「福袋」参与抽奖”→“福袋”） */
-        internal fun extractChatCondition(content: String): String {
-            val c = content.trim()
-            val bracket = Regex("[「『【\\[“\"']([^」』】\\]”\"'，。！？\\s]{1,16})[」』】\\]”\"']")
-                .findAll(c)
-                .map { it.groupValues[1].trim() }
-                .firstOrNull { it.isNotEmpty() && !isGenericConditionWord(it) }
-            if (bracket != null) return bracket
-            val keyword = Regex("(?:口令|暗号|关键词)[：:\\s]*([^\\s，。！？!]{1,16})")
-                .find(c)?.groupValues?.get(1)?.let { trimConditionTail(it) }
-            if (!keyword.isNullOrEmpty()) return keyword
-            val send = Regex("(?:发送|发|刷|打|扣)(?:指定)?(?:弹幕|评论)?[：:\\s]*([^\\s，。！？!]{1,12})")
-                .find(c)?.groupValues?.get(1)?.let { trimConditionTail(it) }
-            if (!send.isNullOrEmpty() && !isGenericConditionWord(send)) return send
-            return c
-        }
-
-        private fun trimConditionTail(raw: String): String =
-            raw.replace(Regex("(参与抽奖|参与|抽奖|即可|就能|可参与|抽奖啦).*$"), "").trim()
-
-        private fun isGenericConditionWord(word: String): Boolean = word in setOf(
-            "抽奖", "参与", "参与抽奖", "直播间", "主播", "即可", "关注", "评论", "弹幕", "点赞", "粉丝团",
-        )
-
-        /** 从弹幕文案推断参与方式 */
-        internal fun inferConditionFromChat(content: String): JoinCondition {
-            val c = content
-            val follow = c.contains("关注")
-            val fans = c.contains("粉丝团") || c.contains("加团")
-            val comment = c.contains("评论") || c.contains("弹幕") || c.contains("口令") ||
-                c.contains("暗号") || Regex("(扣|打|发|刷)\\s*[0-9１一]").containsMatchIn(c)
-            return when {
-                follow && fans -> JoinCondition.FOLLOW_AND_FANS
-                fans -> if (comment) JoinCondition.FOLLOW_AND_FANS else JoinCondition.FANS_CLUB
-                comment -> JoinCondition.COMMENT
-                follow -> JoinCondition.FOLLOW
-                else -> JoinCondition.ANYONE
-            }
-        }
-
-        /** 条件类弹幕优先，其余近期弹幕按原顺序补充，去重并限制条数 */
-        internal fun selectChatEvidence(messages: List<ChatEvidence>, maxItems: Int = MAX_CHAT_EVIDENCE): List<ChatEvidence> {
-            if (messages.isEmpty()) return emptyList()
-            val ordered = messages.filter { it.isCondition } + messages.filter { !it.isCondition }
-            val seen = HashSet<String>()
-            val out = ArrayList<ChatEvidence>(maxItems)
-            for (item in ordered) {
-                if (!seen.add(item.content)) continue
-                out.add(item)
-                if (out.size >= maxItems) break
-            }
-            return out
         }
 
         /**
@@ -1203,6 +1043,13 @@ class DouyinWebDataSource(
             is Number -> value.toInt() != 0
             is String -> value.isNotEmpty() && value != "0" && value != "false"
             else -> false
+        }
+
+        /** 抖音时间字段多数为秒，少数版本可能直接返回毫秒。 */
+        private fun normalizeEpochMillis(value: Long): Long = when {
+            value >= 100_000_000_000L -> value
+            value > 0L -> value * 1000L
+            else -> 0L
         }
 
         /** 解析 "7502" / "2万+" / "1.2万" 这类计数文本 */

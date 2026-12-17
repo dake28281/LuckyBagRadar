@@ -46,21 +46,6 @@ data class Winner(
 )
 
 /**
- * 直播间弹幕（福袋内容依据）。
- * 抖音网页端福袋明细受登录态/风控限制时，从直播间公屏弹幕中提取主播发布的
- * “发送弹幕 xx 参与抽奖”等参与条件，作为福袋内容的依据展示。
- */
-data class ChatEvidence(
-    /** 弹幕发送者昵称（抖音网页端已做脱敏） */
-    val nickname: String,
-    val content: String,
-    /** 是否为福袋参与条件类弹幕（如含“发送弹幕 / 口令 / 参与条件”等） */
-    val isCondition: Boolean = false,
-    /** 从弹幕中推断出的参与方式 */
-    val condition: JoinCondition? = null,
-)
-
-/**
  * 一个福袋（一场抽奖）。
  */
 data class LuckyBag(
@@ -88,20 +73,7 @@ data class LuckyBag(
      * 识别依据：接口明确标记 / 奖品含“超级福袋”，或电商直播间内带完整明细的抽奖。
      */
     val isSuper: Boolean = false,
-    /**
-     * 直播间弹幕中的福袋内容依据（参与条件弹幕优先，其次是近期弹幕）。
-     * 由网页端 `webcast/im/fetch/` 弹幕接口解析得到。
-     */
-    val chatEvidence: List<ChatEvidence> = emptyList(),
-) {
-    /** 弹幕中的福袋参与条件文案（仅取条件类弹幕，无则为 null） */
-    val chatCondition: String?
-        get() = chatEvidence.firstOrNull { it.isCondition }?.content
-
-    /** 是否读取到了弹幕内容依据 */
-    val hasChatEvidence: Boolean
-        get() = chatEvidence.isNotEmpty()
-}
+)
 
 /**
  * 一个抖音直播间及其正在/曾经进行的福袋。

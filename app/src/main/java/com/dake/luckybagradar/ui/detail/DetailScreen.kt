@@ -63,7 +63,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dake.luckybagradar.LuckyBagApp
 import com.dake.luckybagradar.data.BagStatus
-import com.dake.luckybagradar.data.ChatEvidence
 import com.dake.luckybagradar.data.DouyinSessionStore
 import com.dake.luckybagradar.data.LiveRoom
 import com.dake.luckybagradar.data.LuckyBag
@@ -71,7 +70,6 @@ import com.dake.luckybagradar.data.PrizeCategory
 import com.dake.luckybagradar.data.Winner
 import com.dake.luckybagradar.ui.components.AnchorAvatar
 import com.dake.luckybagradar.ui.components.CategoryFilterRow
-import com.dake.luckybagradar.ui.components.ChatEvidencePanel
 import com.dake.luckybagradar.ui.components.DemoBadge
 import com.dake.luckybagradar.ui.components.GradientButton
 import com.dake.luckybagradar.ui.components.MiniAvatar
@@ -615,7 +613,11 @@ private fun BagCard(
                     )
                 } else {
                     Text(
-                        text = "福袋内容未读取到，可点击下方按钮重新读取",
+                        text = if (remaining > 0) {
+                            "已读取到开奖倒计时，奖品与参与人数待读取"
+                        } else {
+                            "福袋内容未读取到，可点击下方按钮重新读取"
+                        },
                         fontSize = 11.sp,
                         color = TextSecondary,
                         maxLines = 1,
@@ -634,7 +636,7 @@ private fun BagCard(
         Spacer(Modifier.height(12.dp))
         if (!bag.detailAvailable) {
             UnknownDetailPanel(
-                chatEvidence = bag.chatEvidence,
+                remainingMillis = remaining,
                 isLoggedIn = isLoggedIn,
                 retrying = retryingDetail,
                 onLogin = onLogin,
@@ -646,18 +648,6 @@ private fun BagCard(
             } else {
                 DrawnPanel(bag = bag)
             }
-            if (bag.chatEvidence.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                ChatEvidencePanel(
-                    evidence = bag.chatEvidence,
-                    title = if (bag.chatEvidence.any { it.isCondition }) {
-                        "福袋内容依据 · 直播间弹幕"
-                    } else {
-                        "直播间近期弹幕"
-                    },
-                )
-            }
-
             Spacer(Modifier.height(12.dp))
             ThinDivider()
             Spacer(Modifier.height(10.dp))
@@ -677,10 +667,10 @@ private fun BagCard(
     }
 }
 
-/** 真实福袋信号在网页端未返回明细时的说明面板（不展示伪造数字，提供弹幕依据与重新读取） */
+/** 真实福袋信号在网页端未返回明细时的说明面板（不展示伪造数字，提供重新读取） */
 @Composable
 private fun UnknownDetailPanel(
-    chatEvidence: List<ChatEvidence>,
+    remainingMillis: Long,
     isLoggedIn: Boolean,
     retrying: Boolean,
     onLogin: () -> Unit,
@@ -704,8 +694,8 @@ private fun UnknownDetailPanel(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (chatEvidence.isNotEmpty()) {
-                    "福袋明细未读取到，已从直播间弹幕读取到福袋参与条件/内容作为依据；可点击下方「重新读取福袋内容」再次尝试读取奖品、倒计时与参与人数。"
+                text = if (remainingMillis > 0) {
+                    "已读取到开奖倒计时，奖品与参与人数暂未返回；可点击下方「重新读取福袋内容」再次尝试，或进入直播间查看。"
                 } else if (isLoggedIn) {
                     "福袋内容未读取到：抖音网页端暂未返回奖品、倒计时与参与人数（可能受平台风控或数据延迟），可点击下方「重新读取福袋内容」再次尝试，或进入直播间查看。"
                 } else {
@@ -716,16 +706,22 @@ private fun UnknownDetailPanel(
                 lineHeight = 18.sp,
             )
         }
-        if (chatEvidence.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            ChatEvidencePanel(
-                evidence = chatEvidence,
-                title = if (chatEvidence.any { it.isCondition }) {
-                    "福袋内容依据 · 直播间弹幕"
-                } else {
-                    "直播间近期弹幕"
-                },
-            )
+        if (remainingMillis > 0) {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "开奖倒计时",
+                    fontSize = 11.sp,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = formatCountdown(remainingMillis),
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (remainingMillis <= 60_000) DouyinRed else DouyinRed,
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
         if (!isLoggedIn) {
