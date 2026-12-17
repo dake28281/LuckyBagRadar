@@ -2,7 +2,7 @@
 
 一款用来**搜寻抖音直播间正在进行中的福袋抽奖**的 Android App。界面采用**浅色 bilibili 风格**（浅灰底 + 纯白圆角卡片 + 粉蓝品牌色），首页聚合展示带福袋的直播间，点进详情页可以看福袋奖品分类、开奖倒计时、当前参与人数、中奖名单，并一键直接跳转抖音 APP 观看/参与。
 
-> 默认使用**抖音直播网页端实时数据**：通过「推荐 Feed + 直播分区接口 + 登录态关键词搜索」多路搜寻正在发福袋的直播间，支持**超级福袋**与**开奖倒计时（2/4/6/8/10 分钟内）**筛选，切换奖品分类后会按该分类关键词重新搜索相关直播间；展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；明细请求限流并发并缓存已读取到的倒计时，接口未返回时用真实开奖时间字段兜底（**不抓取、不解析直播间弹幕**）；接口不可用时自动回退到内置演示数据。
+> 默认使用**抖音直播网页端实时数据**：通过「推荐 Feed + 直播分区接口 + 登录态关键词搜索」多路搜寻正在发福袋的直播间，首页提供**关键词搜索**（如搜索“鼠标”即展示相关且正在福袋抽奖的直播间），支持**超级福袋**与**开奖倒计时（2/4/6/8/10 分钟内）**筛选，切换奖品分类后会按该分类关键词重新搜索相关直播间；展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；明细请求限流并发并缓存已读取到的倒计时，接口未返回时用真实开奖时间字段兜底（**不抓取、不解析直播间弹幕**）；接口不可用时自动回退到内置演示数据。
 
 > 技术栈：Kotlin + Jetpack Compose（Material 3）+ Navigation Compose + Coroutines/StateFlow，minSdk 26 / targetSdk 35，单 Activity 纯 Compose 架构。
 
@@ -16,6 +16,12 @@
 | 首页（筛选折叠） | 筛选展开 | 分类筛选 | 超级福袋筛选 | 倒计时筛选（4 分钟内） | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
 | --- | --- | --- | --- | --- | --- | --- |
 | <img src="docs/screenshots/01_home.png" width="160"/> | <img src="docs/screenshots/10_home_filter_expanded.png" width="160"/> | <img src="docs/screenshots/02_home_filtered_beauty.png" width="160"/> | <img src="docs/screenshots/05_home_super_filter.png" width="160"/> | <img src="docs/screenshots/09_home_countdown_filter.png" width="160"/> | <img src="docs/screenshots/03_detail_top.png" width="160"/> | <img src="docs/screenshots/04_detail_winners.png" width="160"/> |
+
+搜索功能（首页搜索框输入关键词，如「鼠标」）：
+
+| 搜索「鼠标」 |
+| --- |
+| <img src="docs/screenshots/13_home_search_mouse.png" width="160"/> |
 
 真实数据模式（顶部为「实时数据」徽标）：
 
@@ -40,6 +46,7 @@
 | 4.2.1 筛选折叠收起 | `HomeScreen.kt` 的 `FilterToggleBar` | 分类与开奖倒计时筛选默认折叠为一行摘要栏（显示当前筛选与生效数量），点击「展开 / 收起」切换，节省列表空间 |
 | 4.2.2 福袋内容重新读取 | `DouyinWebDataSource.refreshRoomDetail`、`LuckyBagRepository.refreshRoomDetail`、`DetailScreen.kt` | 未读取到福袋明细时，列表卡片提供「重新读取」按钮、详情页提供「重新读取福袋内容」按钮；已登录进入详情页会自动重新读取一次；请求携带与 Cookie 一致的 msToken，兼容 `lottery_info` / `lotteries` 等返回结构并支持 `count_down` 倒计时兜底 |
 | 4.2.3 多来源读取福袋信息（不依赖弹幕） | `DouyinWebDataSource.fetchLotteryBag` / `fetchCategorySnapshots` / `parsePartitionRooms` | 已取消直播间弹幕抓取与 protobuf 解析；福袋明细仅在登录态下请求 `lottery_info`，明细请求限制并发（3）并设置单轮配额（24 个房间），已读到的明细/倒计时缓存优先保留，避免请求风暴触发风控后倒计时消失；移除实测不返回福袋字段的进房接口请求；当只拿到接口返回的真实开奖时间 `lottery_finish_time` 时，列表与详情页展示真实倒计时并保留「重新读取」；发现渠道使用结构化直播分区接口，失败时回退分区页 SSR |
+| 4.2.4 关键词搜索（如“鼠标”） | `HomeScreen.kt` 的 `SearchBar`、`HomeViewModel.submitSearch`、`LuckyBagRepository.search`、`DouyinWebDataSource.searchRooms` | 首页顶部新增圆角搜索框，输入关键词后进入搜索模式：已登录时调用抖音直播搜索接口（带 `a_bogus` 签名）并按 `lottery_info` 复核，只保留与搜索词相关且确认正在进行福袋抽奖的直播间；未登录时在当前已发现房间中按标题/主播/奖品描述本地匹配并提示登录；搜索模式下每 60 秒轮询与手动刷新都保持该关键词，支持一键退出搜索恢复正常列表 |
 | 4.3 浅色 bilibili 风格主题 | `ui/theme/Color.kt`、`ui/theme/Theme.kt` | 浅灰背景 + 纯白圆角卡片 + bilibili 粉（#FB7299）/ 蓝（#00AEEC），状态栏使用深色图标，详情页头部为粉色渐变卡片 |
 | 5. 福袋倒计时 | `OngoingPanel`、`CountdownPill` | 每秒刷新，列表卡片直接展示最近一个福袋的倒计时胶囊（读取到明细后自动显示），详情页大号等宽数字；≤60 秒变红提醒；归零后自动切换为「已开奖」 |
 | 7. 福袋当前参与人数 | `OngoingPanel` / `DrawnPanel` | 每秒模拟增长（演示数据），同时展示中奖率与抽取人数 |
@@ -112,7 +119,7 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 1. **多路搜寻福袋直播间（规则已升级）**：
    - **推荐 Feed**：并行拉取 `GET https://live.douyin.com/webcast/feed/`（默认 2 轮去重合并），筛选 `has_ongoing_lottery == true` 的直播间；
    - **直播分区接口**：请求 `GET https://live.douyin.com/webcast/web/partition/detail/room/v2/`（带 `a_bogus` 签名，覆盖聊天 / 音乐 / 游戏 / 二次元 / 舞蹈 / 文化 / 生活 / 运动 8 个分区），直接读取结构化房间数据并筛选正在发福袋的直播间；接口不可用时回退抓取 `https://live.douyin.com/categorynew/{分区}` 的 SSR 内嵌房间数据，结果缓存 15 分钟；
-   - **关键词定向搜索**：登录态下请求 `https://www.douyin.com/aweme/v1/web/live/search/`（带 `a_bogus` 签名）。切换奖品分类时按对应关键词（如“美妆 福袋”“手机 福袋”）搜索，选择「超级福袋」时按“超级福袋”搜索；搜索结果中没有福袋信号的房间会再用 `lottery_info` 复核，确认正在进行才展示。
+   - **关键词定向搜索**：登录态下请求 `https://www.douyin.com/aweme/v1/web/live/search/`（带 `a_bogus` 签名）。首页搜索框输入关键词（如“鼠标”）后进入搜索模式，搜索结果中没有福袋信号的房间会用 `lottery_info` 复核，只保留与关键词相关且确认正在进行福袋抽奖的直播间；切换奖品分类时按对应关键词（如“美妆 福袋”“手机 福袋”）搜索，选择「超级福袋」时按“超级福袋”搜索；搜索模式下后台轮询与手动刷新保持当前关键词，退出搜索后恢复常规发现列表。
    房间标题、主播昵称、抖音号、头像、粉丝数、在线人数均为接口返回的真实字段。
 2. **房间缓存**：本轮未出现的已发现房间会在内存中保留 15 分钟（最多 80 个），配合每 60 秒的自动刷新，
    列表会持续累积更多正在进行福袋的直播间，避免一次扫描漏掉的房间立刻消失。
@@ -137,6 +144,7 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 
 - 未登录时 `lottery_info` 返回空对象，只能确认真实房间「正在发福袋」，界面显示「福袋进行中 · 点击进直播间查看」，
   并在详情页提供「登录抖音查看福袋明细」按钮，**不编造奖品、倒计时和参与人数**（对应 `LuckyBag.detailAvailable = false`）。
+- 抖音直播搜索接口要求登录（未登录返回 `status_code=2483 请先登录，再继续搜索吧`）：未登录时搜索框仅对当前已发现的直播间按标题/主播/奖品等字段做本地匹配，界面会提示登录后可搜索全站相关直播间。
 - 即使已登录，若平台风控要求验证或该场福袋未返回明细，仍会显示占位说明并引导进入直播间查看。
 - 中奖名单：仅在接口返回 `lucky_users` / `winner_list` 等字段时解析展示；抖音网页端通常不公开已开奖名单，此时提示「中奖名单以抖音直播间内公布为准」。
 - 若 Feed 请求失败或当前没有带福袋的直播间，会自动回退到内置演示数据，并在顶部显示「演示数据」徽标。
@@ -156,6 +164,7 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 - `homeFilteredByBeautyCategory`：点击「美妆护肤」分类后的筛选结果
 - `homeFilteredBySuperBag`：点击「⚡ 超级福袋」后的筛选结果（含金色角标）
 - `homeFilteredByCountdown`：点击「4分钟内」开奖倒计时筛选后的结果
+- `homeSearchMouse`：搜索框输入「鼠标」并提交后的搜索结果
 - `detailScreen`：直播间详情页顶部、滚动后的已开奖福袋与中奖名单
 
 - `ScreenshotTest`：演示数据模式界面（首页、筛选、详情）
@@ -163,6 +172,7 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 - `DouyinWebDataSourceTest`：Feed 过滤与开奖时间解析、结构化分区接口解析、分区页 SSR 解析、搜索接口解析、超级福袋识别、福袋 JSON/中奖名单解析、奖品分类与计数解析的单元测试
 - `ABogusTest`：a_bogus 签名算法确定性向量测试（SM3 / 签名结果与参考实现逐字节一致）
 - `DouyinSessionStoreTest`：登录态判断、Cookie 规范化与多域合并测试
+- `SearchTest`：关键词匹配（标题/奖品/多词、必须存在进行中福袋）与演示数据源搜索测试
 
 由于界面有每秒跳动的倒计时，测试里关闭了时钟自动推进（`autoAdvance = false`）并手动 pump 主线程 Looper。
 
@@ -170,5 +180,5 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
 
 - 登录态失效检测（接口返回未登录时提示重新登录）
 - 福袋开奖前本地提醒（WorkManager + 通知）
-- 收藏关注的直播间、搜索主播/奖品关键词
+- 收藏关注的直播间、保存历史搜索词
 - 中奖名单分页与「往期中奖」查看

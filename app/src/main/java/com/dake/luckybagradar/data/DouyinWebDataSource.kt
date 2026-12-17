@@ -107,6 +107,18 @@ class DouyinWebDataSource(
             throw IOException("当前未发现正在进行福袋的直播间")
         }
 
+        buildRooms(discovered, now, cookie, loggedIn)
+    }
+    /**
+     * 将候选房间快照合并进缓存，并按登录态读取福袋明细，生成最终列表。
+     * 搜索候选中未确认有福袋（signalKnown=false）且明细复核失败的房间会被丢弃。
+     */
+    private suspend fun buildRooms(
+        discovered: LinkedHashMap<String, RoomSnapshot>,
+        now: Long,
+        cookie: String,
+        loggedIn: Boolean,
+    ): List<LiveRoom> {
         // 登录态变化（登录/退出）时清空明细缓存，强制重新拉取
         synchronized(cacheLock) {
             if (lastCookie != cookie) {
@@ -261,7 +273,67 @@ class DouyinWebDataSource(
                 }
             }
         }
-        result.sortedByDescending { it.onlineCount }
+        return result.sortedByDescending { it.onlineCount }
+    }
+
+    /**
+     * 按关键词搜索正在发福袋的直播间（如“鼠标”）。
+     * - 登录态：调用抖音直播搜索接口（带 a_bogus 签名），返回结果中无福袋信号的房间用 lottery_info 复核，
+     *   最终只保留确认正在进行福袋抽奖且与关键词相关的直播间；
+     * - 未登录 / 搜索接口无结果：在已发现的房间中按标题、主播、奖品等字段做本地匹配。
+     */
+    override suspend fun searchRooms(keyword: String): List<LiveRoom> = withContext(Dispatchers.IO) {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return@withContext emptyList()
+        val now = clock()
+        val cookie = cookieProvider().trim()
+        val loggedIn = DouyinSessionStore.isLoggedInCookie(cookie)
+
+        val discovered = LinkedHashMap<String, RoomSnapshot>()
+        // 本地已发现的房间按关键词匹配（标题 / 主播 / 奖品等），未登录时也能搜到当前已发现的相关福袋
+        val localMatches = synchronized(cacheLock) {
+            cache.values.filter { entry ->
+                val detail = entry.detail
+                val stillActive = if (detail != null) {
+                    detail.status == BagStatus.ONGOING &&
+                        (detail.endTimeMillis <= 0L || detail.endTimeMillis > now)
+                } else {
+                    entry.snapshot.signalKnown
+                }
+                stillActive && cachedMatchesKeyword(entry, kw)
+            }.map { it.copy() }
+        }
+        localMatches.forEach { discovered[it.snapshot.roomId] = it.snapshot }
+
+        if (loggedIn) {
+            val searched = runCatching { searchSnapshots(kw, now, cookie) }.getOrDefault(emptyList())
+            searched.forEach { snapshot -> discovered.putIfAbsent(snapshot.roomId, snapshot) }
+        }
+        if (discovered.isEmpty()) return@withContext emptyList()
+        // 只保留确认仍在进行中的福袋直播间（已开奖的房间不进入搜索结果）
+        buildRooms(discovered, now, cookie, loggedIn)
+            .filter { room -> room.luckyBags.any { it.status == BagStatus.ONGOING } }
+    }
+
+    /** 判断已缓存的直播间是否与搜索词相关（标题 / 主播 / 奖品 / 描述） */
+    private fun cachedMatchesKeyword(entry: CachedRoom, keyword: String): Boolean {
+        val snapshot = entry.snapshot
+        val detail = entry.detail
+        return matchesKeyword(
+            keyword,
+            snapshot.title,
+            snapshot.anchorName,
+            detail?.prizeName,
+            detail?.prizeDesc,
+            detail?.category?.label,
+        )
+    }
+
+    private fun matchesKeyword(keyword: String, vararg fields: String?): Boolean {
+        val tokens = keyword.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return false
+        val text = fields.filterNotNull().joinToString(" ").lowercase()
+        return tokens.all { text.contains(it.lowercase()) }
     }
 
     /** 强制重新读取指定直播间的福袋明细：请求福袋接口，忽略缓存间隔。 */

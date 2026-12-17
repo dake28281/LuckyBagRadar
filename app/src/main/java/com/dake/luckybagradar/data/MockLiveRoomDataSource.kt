@@ -16,6 +16,15 @@ class MockLiveRoomDataSource : LiveRoomDataSource {
         val now = System.currentTimeMillis()
         return roomSpecs.mapIndexed { index, spec -> buildRoom(spec, index, now) }
     }
+
+    override suspend fun searchRooms(keyword: String): List<LiveRoom> {
+        delay(320)
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
+        return roomSpecs.mapIndexed { index, spec -> buildRoom(spec, index, now) }
+            .filter { roomMatchesKeyword(it, kw) }
+    }
 }
 
 private data class BagSpec(

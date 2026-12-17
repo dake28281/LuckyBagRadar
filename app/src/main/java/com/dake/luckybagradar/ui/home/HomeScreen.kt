@@ -20,15 +20,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -47,9 +52,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,6 +100,8 @@ fun HomeScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // 分类与倒计时筛选默认折叠收起，节省列表空间
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+    // 搜索框输入内容（提交后才进入搜索模式）
+    var searchInput by rememberSaveable { mutableStateOf("") }
     // 驱动卡片上的福袋倒计时刷新
     val now by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
@@ -120,7 +130,17 @@ fun HomeScreen(
                     onRefresh = viewModel::refresh,
                     onLoginClick = onLoginClick,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
+                SearchBar(
+                    value = searchInput,
+                    onValueChange = { searchInput = it },
+                    onSearch = { viewModel.submitSearch(searchInput) },
+                    onClear = {
+                        searchInput = ""
+                        viewModel.clearSearch()
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
                 FilterToggleBar(
                     summary = filterSummary(state),
                     activeCount = activeFilterCount(state),
@@ -148,6 +168,45 @@ fun HomeScreen(
                 Spacer(Modifier.height(12.dp))
             }
             Spacer(Modifier.height(12.dp))
+            if (state.searchQuery.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = DouyinRed,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "搜索「${state.searchQuery}」的相关福袋直播间",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DouyinRed,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "退出搜索",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                searchInput = ""
+                                viewModel.clearSearch()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("search_exit"),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             SummaryRow(
                 roomCount = state.rooms.size,
                 ongoingBagCount = state.ongoingBagCount,
@@ -199,7 +258,12 @@ fun HomeScreen(
                         category = state.selectedCategory,
                         superOnly = state.superOnly,
                         countdownMinutes = state.countdownMinutes,
+                        searchQuery = state.searchQuery,
                         onClearFilters = viewModel::clearFilters,
+                        onClearSearch = {
+                            searchInput = ""
+                            viewModel.clearSearch()
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -394,6 +458,103 @@ private fun HomeHeader(
             } else {
                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = TextPrimary)
             }
+        }
+    }
+}
+
+/** 圆角搜索框：输入关键词（如“鼠标”）搜索正在福袋抽奖的相关直播间 */
+@Composable
+private fun SearchBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(40.dp)
+            .clip(RoundedCornerShape(50))
+            .background(SurfaceVariant)
+            .padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Rounded.Search,
+            contentDescription = null,
+            tint = TextTertiary,
+            modifier = Modifier.size(17.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = "搜索奖品或直播间，如：鼠标",
+                    fontSize = 13.sp,
+                    color = TextTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(fontSize = 13.sp, color = TextPrimary),
+                cursorBrush = SolidColor(DouyinRed),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    keyboard?.hide()
+                    onSearch()
+                }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("search_input"),
+            )
+        }
+        if (value.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onClear)
+                    .testTag("search_clear"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "清除搜索",
+                    tint = TextTertiary,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(4.dp))
+        val enabled = value.isNotBlank()
+        Box(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (enabled) DouyinRed else DouyinRed.copy(alpha = 0.35f))
+                .clickable(enabled = enabled) {
+                    keyboard?.hide()
+                    onSearch()
+                }
+                .padding(horizontal = 13.dp)
+                .testTag("search_submit"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "搜索",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+            )
         }
     }
 }
@@ -661,7 +822,9 @@ private fun EmptyRooms(
     category: PrizeCategory?,
     superOnly: Boolean,
     countdownMinutes: Int?,
+    searchQuery: String,
     onClearFilters: () -> Unit,
+    onClearSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -681,6 +844,12 @@ private fun EmptyRooms(
             fontSize = 13.sp,
             color = TextSecondary,
         )
+        if (searchQuery.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = onClearSearch) {
+                Text("清除搜索关键词", color = DouyinRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
         if (category != null || superOnly || countdownMinutes != null) {
             Spacer(Modifier.height(6.dp))
             TextButton(onClick = onClearFilters) {

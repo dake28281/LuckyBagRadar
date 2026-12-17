@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
 /**
@@ -39,6 +40,14 @@ class LuckyBagRepository(
     private var tickerJob: Job? = null
     private var pollJob: Job? = null
     private var hasLoadedRemote = false
+
+    /** 当前生效的搜索关键词；非空时刷新与轮询都只返回该关键词的搜索结果 */
+    @Volatile
+    private var activeSearchKeyword: String? = null
+
+    /** 最近一次成功应用的搜索关键词（用于区分旧关键词结果） */
+    @Volatile
+    private var lastAppliedSearch: String? = null
 
     /** 启动：首次拉取 + 开启每秒心跳（真实数据模式下另开定时轮询） */
     fun start() {
@@ -71,12 +80,76 @@ class LuckyBagRepository(
 
     /**
      * 刷新直播间数据。
-     * @param keyword 非空时同时按关键词定向搜索（登录态下生效，切换分类/超级福袋时传入）
+     * 若当前处于搜索模式（[search] 已设置关键词），则刷新搜索结果；
+     * 否则按常规发现流程拉取，并在 [keyword] 非空时附带定向搜索（切换分类/超级福袋）。
      */
     suspend fun refresh(keyword: String? = null) {
         if (!refreshMutex.tryLock()) return
         try {
-            _isRefreshing.value = true
+            doRefresh(keyword)
+        } finally {
+            refreshMutex.unlock()
+        }
+    }
+
+    /**
+     * 按关键词搜索正在发福袋的直播间（如“鼠标”），进入搜索模式：
+     * 列表只展示该关键词的结果，后台轮询与手动刷新都会保持该关键词。
+     */
+    suspend fun search(keyword: String) {
+        val query = keyword.trim()
+        if (query.isEmpty()) {
+            clearSearch()
+            return
+        }
+        activeSearchKeyword = query
+        refreshMutex.withLock { doRefresh(null) }
+    }
+
+    /** 退出搜索模式并恢复正常福袋发现列表 */
+    suspend fun clearSearch() {
+        activeSearchKeyword = null
+        lastAppliedSearch = null
+        refreshMutex.withLock { doRefresh(null) }
+    }
+
+    private suspend fun doRefresh(keyword: String?) {
+        _isRefreshing.value = true
+        try {
+            val searchKw = activeSearchKeyword
+            if (searchKw != null) {
+                val result = runCatching { remoteSource.searchRooms(searchKw) }
+                val remote = result.getOrNull()
+                if (activeSearchKeyword != searchKw) return
+                when {
+                    remote != null -> {
+                        hasLoadedRemote = !remoteIsDemo
+                        _isDemoData.value = remoteIsDemo
+                        _rooms.value = remote
+                        lastAppliedSearch = searchKw
+                    }
+
+                    !remoteIsDemo && hasLoadedRemote &&
+                        lastAppliedSearch == searchKw && _rooms.value.isNotEmpty() -> {
+                        // 同关键词的偶发失败：保留上一次搜索结果，避免列表闪空
+                    }
+
+                    remoteIsDemo -> {
+                        _isDemoData.value = true
+                        _rooms.value = fallbackSource.searchRooms(searchKw)
+                        lastAppliedSearch = searchKw
+                    }
+
+                    else -> {
+                        // 真实数据搜索失败且无可用缓存：展示空结果（界面给出空状态提示），不混入旧列表
+                        _isDemoData.value = false
+                        _rooms.value = emptyList()
+                        lastAppliedSearch = searchKw
+                    }
+                }
+                return
+            }
+            lastAppliedSearch = null
             val remote = runCatching { remoteSource.fetchRooms(keyword) }.getOrNull()
             if (!remote.isNullOrEmpty()) {
                 hasLoadedRemote = !remoteIsDemo
@@ -91,7 +164,6 @@ class LuckyBagRepository(
             }
         } finally {
             _isRefreshing.value = false
-            refreshMutex.unlock()
         }
     }
 

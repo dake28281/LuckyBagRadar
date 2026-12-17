@@ -15,10 +15,36 @@ interface LiveRoomDataSource {
     suspend fun fetchRooms(keyword: String? = null): List<LiveRoom>
 
     /**
+     * 按关键词搜索正在发福袋的直播间（如“鼠标”）。
+     * 只返回与关键词相关、且确认有进行中福袋的直播间。
+     */
+    suspend fun searchRooms(keyword: String): List<LiveRoom> =
+        fetchRooms(null).filter { roomMatchesKeyword(it, keyword) }
+
+    /**
      * 强制重新读取指定直播间的福袋明细（忽略缓存间隔，用于“重新读取”按钮）。
      * 读取成功返回更新后的直播间，失败或不支持时返回 null。
      */
     suspend fun refreshRoomDetail(roomId: String): LiveRoom? = null
+}
+
+/** 判断直播间是否与搜索词相关（标题 / 主播 / 分区 / 标签 / 福袋奖品与描述），且仍有进行中的福袋 */
+fun roomMatchesKeyword(room: LiveRoom, keyword: String): Boolean {
+    val tokens = keyword.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (tokens.isEmpty()) return false
+    if (room.luckyBags.none { it.status == BagStatus.ONGOING }) return false
+    val text = buildString {
+        append(room.title).append(' ')
+        append(room.anchorName).append(' ')
+        append(room.zone).append(' ')
+        append(room.tags.joinToString(" ")).append(' ')
+        room.luckyBags.forEach { bag ->
+            append(bag.prizeName).append(' ')
+            append(bag.prizeDesc).append(' ')
+            append(bag.category.label).append(' ')
+        }
+    }.lowercase()
+    return tokens.all { text.contains(it.lowercase()) }
 }
 
 /** 根据福袋信息生成中奖名单（演示数据 / 开奖瞬间使用） */

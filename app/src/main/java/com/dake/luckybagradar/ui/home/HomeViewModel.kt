@@ -36,6 +36,8 @@ data class HomeUiState(
     val selectedCategory: PrizeCategory? = null,
     /** 是否只查看超级福袋 */
     val superOnly: Boolean = false,
+    /** 当前生效的搜索关键词（空表示未搜索） */
+    val searchQuery: String = "",
     /** 开奖倒计时筛选（分钟内），null 表示不限 */
     val countdownMinutes: Int? = null,
     val ongoingBagCount: Int = 0,
@@ -68,6 +70,7 @@ private data class RetryFilterState(
     val now: Long,
     val retrying: Set<String>,
     val notice: String?,
+    val searchQuery: String,
 )
 
 class HomeViewModel(
@@ -78,6 +81,7 @@ class HomeViewModel(
     private val selectedCategory = MutableStateFlow<PrizeCategory?>(null)
     private val superOnly = MutableStateFlow(false)
     private val countdownMinutes = MutableStateFlow<Int?>(null)
+    private val searchQuery = MutableStateFlow("")
     private val sort = MutableStateFlow(RoomSort.SOONEST)
     private val retryingRoomIds = MutableStateFlow<Set<String>>(emptySet())
     private val retryNotice = MutableStateFlow<String?>(null)
@@ -98,8 +102,8 @@ class HomeViewModel(
         repository.rooms,
         repository.isRefreshing,
         repository.isDemoData,
-        combine(filters, nowTick, retryingRoomIds, retryNotice) { filter, now, retrying, notice ->
-            RetryFilterState(filter, now, retrying, notice)
+        combine(filters, nowTick, retryingRoomIds, retryNotice, searchQuery) { filter, now, retrying, notice, query ->
+            RetryFilterState(filter, now, retrying, notice, query)
         },
     ) { rooms, refreshing, demo, combined ->
         val filter = combined.filter
@@ -107,6 +111,7 @@ class HomeViewModel(
         val retrying = combined.retrying
         val category = filter.category
         val superMode = filter.superOnly
+        val query = combined.searchQuery
         val limitMillis = filter.countdownMinutes?.let { it * 60_000L }
 
         fun scopeMatches(bag: LuckyBag): Boolean = when {
@@ -143,15 +148,22 @@ class HomeViewModel(
             rooms = visible,
             selectedCategory = category,
             superOnly = superMode,
+            searchQuery = query,
             countdownMinutes = filter.countdownMinutes,
             ongoingBagCount = ongoingBags,
             sort = filter.sort,
             isRefreshing = refreshing,
             isDemoData = demo,
             isLoggedIn = loggedIn,
-            searchHint = if (!demo && !loggedIn && (category != null || superMode)) {
-                "登录后可实时搜索抖音「${if (superMode) "超级福袋" else category?.label.orEmpty()}」直播间，当前仅筛选已发现结果"
-            } else null,
+            searchHint = when {
+                !demo && !loggedIn && query.isNotBlank() ->
+                    "未登录仅在本轮已发现的直播间中匹配「$query」，登录后可搜索抖音全站相关直播间"
+
+                !demo && !loggedIn && (category != null || superMode) ->
+                    "登录后可实时搜索抖音「${if (superMode) "超级福袋" else category?.label.orEmpty()}」直播间，当前仅筛选已发现结果"
+
+                else -> null
+            },
             retryingRoomIds = retrying,
             retryNotice = combined.notice,
         )
@@ -165,15 +177,20 @@ class HomeViewModel(
                 nowTick.value = System.currentTimeMillis()
             }
         }
-        // 登录成功后若已选中分类/超级福袋，自动按当前分类补一次定向搜索
+        // 登录成功后：若处于搜索模式则立即重跑关键词搜索；否则若已选中分类/超级福袋，补一次定向搜索
         viewModelScope.launch {
             sessionStore.cookie.drop(1).collect { cookie ->
-                val keyword = currentKeyword()
-                if (keyword != null && DouyinSessionStore.isLoggedInCookie(cookie) &&
-                    !repository.isDemoData.value
-                ) {
-                    delay(600)
-                    while (repository.isRefreshing.value) delay(300)
+                if (!DouyinSessionStore.isLoggedInCookie(cookie) || repository.isDemoData.value) {
+                    return@collect
+                }
+                val query = searchQuery.value
+                val keyword = if (query.isBlank()) currentKeyword() else null
+                if (query.isBlank() && keyword == null) return@collect
+                delay(600)
+                while (repository.isRefreshing.value) delay(300)
+                if (query.isNotBlank() && query == searchQuery.value) {
+                    repository.search(query)
+                } else if (keyword != null) {
                     repository.refresh(keyword)
                 }
             }
@@ -192,6 +209,29 @@ class HomeViewModel(
         selectedCategory.value = null
         superOnly.value = true
         triggerSearch(SUPER_KEYWORD)
+    }
+
+    /** 提交关键词搜索：搜索相关且正在福袋抽奖的直播间（如“鼠标”） */
+    fun submitSearch(raw: String) {
+        val query = raw.trim()
+        if (query.isEmpty()) {
+            clearSearch()
+            return
+        }
+        // 搜索时清掉分类/超级福袋条件，避免与关键词叠加导致结果为空；倒计时筛选保留
+        selectedCategory.value = null
+        superOnly.value = false
+        searchQuery.value = query
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch { repository.search(query) }
+    }
+
+    /** 退出搜索模式，恢复正常福袋列表 */
+    fun clearSearch() {
+        if (searchQuery.value.isEmpty()) return
+        searchQuery.value = ""
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch { repository.clearSearch() }
     }
 
     /** 选择开奖倒计时筛选项（2/4/6/8/10 分钟内），null 表示不限 */
@@ -227,7 +267,11 @@ class HomeViewModel(
     }
 
     fun refresh() {
-        val keyword = if (DouyinSessionStore.isLoggedInCookie(sessionStore.cookie.value)) currentKeyword() else null
+        val keyword = if (searchQuery.value.isBlank() &&
+            DouyinSessionStore.isLoggedInCookie(sessionStore.cookie.value)
+        ) {
+            currentKeyword()
+        } else null
         searchJob?.cancel()
         searchJob = viewModelScope.launch { repository.refresh(keyword) }
     }
@@ -241,6 +285,8 @@ class HomeViewModel(
     /** 切换分类后重新搜索；真实数据仅在已登录时发起关键词搜索，未登录仅做本地筛选 */
     private fun triggerSearch(keyword: String?) {
         if (keyword == null) return
+        // 搜索模式下类别筛选只做本地过滤，不覆盖当前关键词搜索结果
+        if (searchQuery.value.isNotBlank()) return
         if (repository.isDemoData.value) return
         val loggedIn = DouyinSessionStore.isLoggedInCookie(sessionStore.cookie.value)
         if (!loggedIn) return

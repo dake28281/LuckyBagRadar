@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import com.dake.luckybagradar.ui.detail.DetailScreen
@@ -28,6 +29,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 
 /**
  * 在 JVM 上用 Robolectric 原生图形渲染界面并导出 PNG，便于无设备时检查视觉效果。
@@ -94,6 +96,22 @@ class ScreenshotTest {
         }
         waitForText("个福袋进行中")
         save("01_home")
+    }
+
+    @Test
+    fun homeSearchMouse() {
+        composeRule.setContent {
+            LuckyBagTheme { HomeScreen(onRoomClick = {}, onLoginClick = {}) }
+        }
+        waitForText("个福袋进行中")
+        composeRule.onNodeWithTag("search_input").performTextInput("鼠标")
+        pump(3)
+        composeRule.onNodeWithTag("search_submit").performClick()
+        // 演示数据源在 viewModelScope（主线程调度器）中带有模拟网络延迟，需推进主线程时钟
+        ShadowLooper.idleMainLooper(700, TimeUnit.MILLISECONDS)
+        waitForText("搜索「鼠标」")
+        waitForText("电竞鼠标")
+        save("13_home_search_mouse")
     }
 
     @Test
