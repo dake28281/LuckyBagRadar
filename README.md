@@ -4,6 +4,11 @@
 
 > 技术栈：Kotlin + Jetpack Compose（Material 3）+ Navigation Compose + Coroutines/StateFlow，minSdk 26 / targetSdk 35，单 Activity 纯 Compose 架构。
 
+## 下载安装
+
+- 签名 Release APK：前往 [Releases](https://github.com/dake28281/LuckyBagRadar/releases) 下载 `LuckyBagRadar-vX.Y.Z-release.apk`
+- 推送 `v*` 标签后，`.github/workflows/release.yml` 会自动构建带签名的 Release APK 并创建 GitHub Release
+
 ## 界面截图
 
 | 首页（直播间列表） | 分类筛选 | 直播间详情 · 顶部 | 详情 · 福袋与中奖名单 |
@@ -48,7 +53,7 @@ LuckyBagRadar/
 │       ├── Formatters.kt           # 数字/倒计时/中奖率/昵称脱敏格式化
 │       └── DouyinNavigator.kt      # 跳转抖音直播间 / 网页版 / 复制链接
 ├── app/src/test/.../ScreenshotTest.kt  # Robolectric 截图测试
-└── .github/workflows/build.yml     # GitHub Actions：构建 Debug APK 并上传产物
+└── .github/workflows/              # build.yml：构建 Debug APK 并上传产物；release.yml：标签触发签名 Release
 ```
 
 ## 构建与运行
@@ -61,6 +66,23 @@ LuckyBagRadar/
 
 - 直接安装：把根目录的 `LuckyBagRadar-v0.1.0-debug.apk` 传到手机安装即可（Debug 签名）。
 - 推送到 GitHub `main` 分支后，Actions 会自动构建并上传 `LuckyBagRadar-debug-apk` 与 `screenshots` 两个产物。
+
+### Release 签名
+
+本地签名配置放在根目录的 `keystore.properties`（已被 `.gitignore` 忽略，**不要提交到仓库**）：
+
+```properties
+storeFile=release-keystore.jks
+storePassword=******
+keyAlias=luckybagradar
+keyPassword=******
+```
+
+```bash
+./gradlew assembleRelease        # 输出 app/build/outputs/apk/release/app-release.apk（已签名）
+```
+
+CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`。推送 `v*` 标签即可触发 `Release` 工作流，自动校验签名并创建 GitHub Release。
 
 ## 数据源说明（重要）
 
