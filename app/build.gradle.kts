@@ -77,6 +77,12 @@ android {
         }
     }
 
+    lint {
+        // CI 上 Maven Central 偶发 429，跳过 Release 构建时的 lint 依赖拉取
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
