@@ -2,7 +2,7 @@
 
 一款用来**搜寻抖音直播间正在进行中的福袋抽奖**的 Android App。界面采用**浅色 bilibili 风格**（浅灰底 + 纯白圆角卡片 + 粉蓝品牌色），首页聚合展示带福袋的直播间，点进详情页可以看福袋奖品分类、开奖倒计时、当前参与人数、中奖名单，并一键直接跳转抖音 APP 观看/参与。
 
-> 默认使用**抖音直播网页端实时数据**：通过「推荐 Feed + 直播分区接口 + 登录态关键词搜索」多路搜寻正在发福袋的直播间，支持**超级福袋**与**开奖倒计时（2/4/6/8/10 分钟内）**筛选，切换奖品分类后会按该分类关键词重新搜索相关直播间；展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；明细接口未返回时回退进房接口与真实开奖时间字段展示倒计时（**不抓取、不解析直播间弹幕**）；接口不可用时自动回退到内置演示数据。
+> 默认使用**抖音直播网页端实时数据**：通过「推荐 Feed + 直播分区接口 + 登录态关键词搜索」多路搜寻正在发福袋的直播间，支持**超级福袋**与**开奖倒计时（2/4/6/8/10 分钟内）**筛选，切换奖品分类后会按该分类关键词重新搜索相关直播间；展示真实标题、主播、头像、粉丝数与在线人数；App 内提供**抖音登录入口**，登录后携带**登录态 Cookie + a_bogus 请求签名**读取福袋明细（奖品、倒计时、参与人数）；明细请求限流并发并缓存已读取到的倒计时，接口未返回时用真实开奖时间字段兜底（**不抓取、不解析直播间弹幕**）；接口不可用时自动回退到内置演示数据。
 
 > 技术栈：Kotlin + Jetpack Compose（Material 3）+ Navigation Compose + Coroutines/StateFlow，minSdk 26 / targetSdk 35，单 Activity 纯 Compose 架构。
 
@@ -39,7 +39,7 @@
 | 4.2 开奖倒计时筛选 | `ui/components/Components.kt` 的 `CountdownFilterRow`、`HomeViewModel.selectCountdown` | 可按「2 / 4 / 6 / 8 / 10 分钟内」筛选即将开奖的福袋直播间，每秒随倒计时实时更新；与分类、超级福袋筛选可叠加，空结果时可一键清除筛选 |
 | 4.2.1 筛选折叠收起 | `HomeScreen.kt` 的 `FilterToggleBar` | 分类与开奖倒计时筛选默认折叠为一行摘要栏（显示当前筛选与生效数量），点击「展开 / 收起」切换，节省列表空间 |
 | 4.2.2 福袋内容重新读取 | `DouyinWebDataSource.refreshRoomDetail`、`LuckyBagRepository.refreshRoomDetail`、`DetailScreen.kt` | 未读取到福袋明细时，列表卡片提供「重新读取」按钮、详情页提供「重新读取福袋内容」按钮；已登录进入详情页会自动重新读取一次；请求携带与 Cookie 一致的 msToken，兼容 `lottery_info` / `lotteries` 等返回结构并支持 `count_down` 倒计时兜底 |
-| 4.2.3 多来源读取福袋信息（不依赖弹幕） | `DouyinWebDataSource.fetchLotteryBag` / `fetchCategorySnapshots` / `parsePartitionRooms` | 已取消直播间弹幕抓取与 protobuf 解析；福袋明细优先请求 `lottery_info`，未返回时回退 `webcast/room/web/enter` 响应中的福袋对象（两种结构均递归兼容）；当只拿到接口返回的真实开奖时间 `lottery_finish_time` 时，列表与详情页展示真实倒计时并保留「重新读取」；发现渠道新增结构化直播分区接口，失败时回退分区页 SSR |
+| 4.2.3 多来源读取福袋信息（不依赖弹幕） | `DouyinWebDataSource.fetchLotteryBag` / `fetchCategorySnapshots` / `parsePartitionRooms` | 已取消直播间弹幕抓取与 protobuf 解析；福袋明细仅在登录态下请求 `lottery_info`，明细请求限制并发（3）并设置单轮配额（24 个房间），已读到的明细/倒计时缓存优先保留，避免请求风暴触发风控后倒计时消失；移除实测不返回福袋字段的进房接口请求；当只拿到接口返回的真实开奖时间 `lottery_finish_time` 时，列表与详情页展示真实倒计时并保留「重新读取」；发现渠道使用结构化直播分区接口，失败时回退分区页 SSR |
 | 4.3 浅色 bilibili 风格主题 | `ui/theme/Color.kt`、`ui/theme/Theme.kt` | 浅灰背景 + 纯白圆角卡片 + bilibili 粉（#FB7299）/ 蓝（#00AEEC），状态栏使用深色图标，详情页头部为粉色渐变卡片 |
 | 5. 福袋倒计时 | `OngoingPanel`、`CountdownPill` | 每秒刷新，列表卡片直接展示最近一个福袋的倒计时胶囊（读取到明细后自动显示），详情页大号等宽数字；≤60 秒变红提醒；归零后自动切换为「已开奖」 |
 | 7. 福袋当前参与人数 | `OngoingPanel` / `DrawnPanel` | 每秒模拟增长（演示数据），同时展示中奖率与抽取人数 |
@@ -57,7 +57,7 @@ LuckyBagRadar/
 │   │   ├── Models.kt               # LiveRoom / LuckyBag / Winner / PrizeCategory 等模型
 │   │   ├── LiveRoomDataSource.kt   # 数据源接口 + WinnerFactory（中奖名单生成）
 │   │   ├── MockLiveRoomDataSource.kt  # 内置 16 个直播间、37 个福袋的演示数据
-│   │   ├── DouyinWebDataSource.kt   # 抖音直播网页端实时数据源（Feed / 分区接口发现 + a_bogus 签名请求福袋明细 + 进房接口回退 + 房间缓存）
+│   │   ├── DouyinWebDataSource.kt   # 抖音直播网页端实时数据源（Feed / 分区接口发现 + a_bogus 签名请求福袋明细 + 限流缓存 + 房间缓存）
 │   │   ├── DouyinSessionStore.kt    # 登录态 Cookie 本地存储（SharedPreferences）
 │   │   └── LuckyBagRepository.kt   # 状态仓库：拉取数据 + 每秒心跳（参与人数增长、倒计时归零自动开奖）
 │   ├── ui/
@@ -121,9 +121,9 @@ CI 签名通过仓库 Secrets 读取：`KEYSTORE_BASE64`（jks 的 base64）、`
    - query 追加 `msToken` 并用 **`a_bogus` 签名**（`util/ABogus.kt` 纯 Kotlin 实现：SM3 + RC4 + 自定义 Base64，与网页端 webmssdk 算法一致，带单元测试向量）；
    - 请求头带 `Referer: https://live.douyin.com/<webRid>` 与一致的桌面 Chrome UA。
    接口返回 `lottery_info` 时解析真实奖品名、开奖时间、参与人数（`candidate_num`）、奖品份数、参与条件（口令/粉丝团等）。
-   `lottery_info` 未返回明细时，回退请求 `GET https://live.douyin.com/webcast/room/web/enter/` 并在其响应中递归查找内嵌的福袋对象（`lottery_info` / `lotteries` 等）。
+   明细接口实测进房响应不返回福袋字段，因此不再请求进房接口；为避免一次刷新对数十个直播间同时发起大量签名请求触发平台风控（曾导致明细与倒计时全部返回空），明细请求最多 3 路并发、单轮最多 24 个房间、每个房间默认只请求一次（仅主入口失败时才换入口重试），未登录时不发起明细请求；已读取到的明细与开奖倒计时会缓存在内存中，单次读取失败不会让列表倒计时消失。
 4. **不读取弹幕；开奖时间兜底**：已完全移除 `webcast/im/fetch` 弹幕请求、protobuf 解析与相关界面展示，不再读取任何公屏弹幕。
-   若 Feed / 分区接口 / 进房响应里带有真实的 `lottery_finish_time`，即使奖品与参与人数未返回，也会在列表卡片与详情页展示真实开奖倒计时，并保留「重新读取」按钮；其余缺失字段不伪造。
+   若 Feed / 分区等接口返回了真实的 `lottery_finish_time`，即使奖品与参与人数未返回，也会在列表卡片与详情页展示真实开奖倒计时，并保留「重新读取」按钮；其余缺失字段不伪造。
 5. **实时刷新**：仓库每 60 秒自动重新扫描一次；前台点击刷新按钮立即重扫；登录/退出后会清空明细缓存并立即重拉；真实模式不做任何人数模拟增长。
 
 **登录入口与登录态**：

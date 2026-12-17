@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -28,9 +30,10 @@ import java.util.concurrent.TimeUnit
  *    会用 `lottery_info` 复核，确认正在进行才展示。
  *
  * 福袋明细：
- * - 首选 `GET /webcast/lottery/melon/lottery_info/` 获取奖品、开奖时间、参与人数、参与条件等；
- * - 未返回明细时回退 `GET /webcast/room/web/enter/`，检查进房响应内嵌的福袋对象；
- * - 两者均携带 `msToken`/`a_bogus` 与房间 Referer，并复用 App 内登录态 Cookie；
+ * - 登录态下请求 `GET /webcast/lottery/melon/lottery_info/` 获取奖品、开奖时间、参与人数、参与条件等；
+ * - 请求携带 `msToken`/`a_bogus` 与房间 Referer，并复用 App 内登录态 Cookie；
+ * - 明细请求限流并发、按轮次配额发起，避免短时间大量请求触发平台风控导致明细与倒计时全部为空；
+ * - 已读取到的明细与开奖倒计时会缓存在内存中，单次读取失败不会让列表倒计时消失；
  * - Feed / 分区接口如返回 `lottery_finish_time`，可在无完整明细时单独展示真实开奖倒计时；
  * - 福袋类型识别：接口标记 / 文本含“超级福袋”，或电商直播间（带货）内的抽奖，标记为超级福袋；
  * - 未登录或接口不返回明细时，只生成 `detailAvailable = false` 的福袋占位，不伪造任何数字。
@@ -65,6 +68,9 @@ class DouyinWebDataSource(
     private val cacheLock = Any()
     private val cache = LinkedHashMap<String, CachedRoom>()
     private var lastCookie: String? = null
+
+    /** 限制福袋明细并发数，避免一次刷新对数十个直播间同时发起大量签名请求触发风控 */
+    private val detailSemaphore = Semaphore(MAX_CONCURRENT_DETAILS)
 
     /** 内容分区页抓取结果缓存（减少重复下载大页面） */
     private var categorySnapshots: List<RoomSnapshot> = emptyList()
@@ -153,29 +159,41 @@ class DouyinWebDataSource(
                 if (now - entry.lastSeenAt > CACHE_TTL_MS) iterator.remove()
             }
             while (cache.size > MAX_ROOMS) {
-                val oldest = cache.entries.minByOrNull { it.value.lastSeenAt } ?: break
-                cache.remove(oldest.key)
+                // 优先淘汰没有有效明细的房间，保留已读到开奖倒计时的房间
+                val oldest = cache.values
+                    .filter { it.detail?.detailAvailable != true }
+                    .minByOrNull { it.lastSeenAt }
+                    ?: cache.values.minByOrNull { it.lastSeenAt }
+                    ?: break
+                cache.remove(oldest.snapshot.roomId)
             }
             cache.values.map { it.copy() }
         }
 
+        // 每轮最多对限定数量的房间发起明细请求；缺明细的房间优先
+        val fetchBudget = java.util.concurrent.atomic.AtomicInteger(MAX_DETAIL_FETCH_PER_CYCLE)
+        val orderedCandidates = knownList.sortedWith(
+            compareBy<CachedRoom> { it.detail?.detailAvailable == true }
+                .thenBy { it.lastAttemptAt },
+        )
         val built = coroutineScope {
-            knownList.map { cached ->
+            orderedCandidates.map { cached ->
                 async {
                     val snapshot = cached.snapshot
-                    val inFeed = discovered.containsKey(snapshot.roomId)
-                    // 登录态下：缓存房间按需重试/刷新明细（至少间隔 DETAIL_REFRESH_MS）；
-                    // 未登录时只对当轮发现的房间请求明细，避免无意义的高频请求
+                    // 福袋明细接口需要登录态才会返回奖品与开奖时间；未登录时不再发起无意义的明细请求
                     val retryInterval = if (cached.detail == null) DETAIL_RETRY_MS else DETAIL_REFRESH_MS
                     val staleForLogin = loggedIn &&
                         now - cached.lastAttemptAt > retryInterval &&
                         (cached.detail == null || now - cached.detailAt > retryInterval)
-                    val needsVerify = !snapshot.signalKnown &&
+                    val needsVerify = loggedIn && !snapshot.signalKnown &&
                         (cached.detail == null || cached.detail?.status != BagStatus.ONGOING)
-                    val shouldFetch = inFeed || staleForLogin || needsVerify
+                    val wantsFetch = loggedIn && (staleForLogin || needsVerify)
+                    val shouldFetch = wantsFetch && fetchBudget.getAndDecrement() > 0
                     var fetched: LuckyBag? = null
                     if (shouldFetch) {
-                        fetched = runCatching { fetchLotteryBag(snapshot, now, cookie) }.getOrNull()
+                        fetched = detailSemaphore.withPermit {
+                            runCatching { fetchLotteryBag(snapshot, now, cookie) }.getOrNull()
+                        }
                     }
                     val cachedBag = cached.detail?.let { bag ->
                         if (bag.status == BagStatus.ONGOING && bag.endTimeMillis in 1 until now) {
@@ -184,7 +202,16 @@ class DouyinWebDataSource(
                             bag
                         }
                     }
-                    val resolved = fetched ?: cachedBag
+                    // 已读到过明细/倒计时后，即使本轮请求失败或只返回占位，也继续沿用缓存里的真实倒计时
+                    val resolved = when {
+                        fetched?.detailAvailable == true -> fetched
+                        cachedBag != null && cachedBag.status == BagStatus.ONGOING &&
+                            cachedBag.detailAvailable -> cachedBag
+                        fetched != null -> fetched
+                        cachedBag != null && cachedBag.status == BagStatus.ONGOING -> cachedBag
+                        cachedBag != null && !snapshot.signalKnown -> cachedBag
+                        else -> null
+                    }
                     if (resolved == null) {
                         // 关键词搜索候选未复核到有效福袋明细：不展示，避免虚假结果
                         if (!snapshot.signalKnown) return@async null
@@ -198,7 +225,7 @@ class DouyinWebDataSource(
                         BuiltRoom(
                             snapshot = snapshot,
                             bag = resolved,
-                            freshDetail = fetched != null,
+                            freshDetail = fetched?.detailAvailable == true,
                             attempted = shouldFetch,
                         )
                     }
@@ -237,13 +264,14 @@ class DouyinWebDataSource(
         result.sortedByDescending { it.onlineCount }
     }
 
-    /** 强制重新读取指定直播间的福袋明细：依次尝试福袋接口与进房接口，忽略缓存间隔。 */
+    /** 强制重新读取指定直播间的福袋明细：请求福袋接口，忽略缓存间隔。 */
     override suspend fun refreshRoomDetail(roomId: String): LiveRoom? = withContext(Dispatchers.IO) {
         val now = clock()
         val cookie = cookieProvider().trim()
         val snapshot = synchronized(cacheLock) { cache[roomId]?.snapshot } ?: return@withContext null
-        val bag = runCatching { fetchLotteryBag(snapshot, now, cookie) }.getOrNull()
-            ?: return@withContext null
+        val bag = detailSemaphore.withPermit {
+            runCatching { fetchLotteryBag(snapshot, now, cookie) }.getOrNull()
+        } ?: return@withContext null
         if (!bag.detailAvailable) return@withContext null
         synchronized(cacheLock) {
             val entry = cache[roomId] ?: return@withContext null
@@ -378,7 +406,8 @@ class DouyinWebDataSource(
         // 请求 query 中的 msToken 与 Cookie 保持一致，避免被平台判定为无效请求
         val requestCookie = upsertCookie(cookie, "msToken", msToken)
 
-        // 来源一：福袋专用接口。两种 query_from 对应网页端不同入口。
+        // 福袋专用接口。优先 query_from=1（网页端入口）；仅当该入口请求失败/被拒时再尝试 query_from=0，
+        // 避免每个房间每次刷新都发两遍请求放大风控风险。进房接口实测不返回福袋字段，不再请求。
         for (queryFrom in intArrayOf(1, 0)) {
             val signedUrl = ABogus.signUrl(
                 lotteryUrl(snapshot.roomId, queryFrom),
@@ -389,19 +418,10 @@ class DouyinWebDataSource(
             val body = runCatching { getBody(signedUrl, referer, requestCookie) }.getOrNull() ?: continue
             val bag = parseLotteryResponse(body, snapshot, now)
             if (bag != null) return bag
+            val root = runCatching { JSONObject(body) }.getOrNull()
+            if (root?.optInt("status_code", 0) == 0) break
         }
-
-        // 来源二：进房接口。部分版本会把 lottery_info 内嵌在进房响应中；
-        // 不读取弹幕，也不把进房接口中的普通文本当作福袋内容。
-        val enterUrl = ABogus.signUrl(
-            enterRoomUrl(snapshot),
-            requestCookie,
-            userAgent,
-            msTokenOverride = msToken,
-        )
-        val enterBody = runCatching { getBody(enterUrl, referer, requestCookie) }.getOrNull()
-            ?: return null
-        return parseLotteryResponse(enterBody, snapshot, now)
+        return null
     }
 
     private fun parseLotteryResponse(body: String, snapshot: RoomSnapshot, now: Long): LuckyBag? {
@@ -564,12 +584,6 @@ class DouyinWebDataSource(
             "&partition=$partition&partition_type=${categoryId.substringBefore('_', "4")}"
     }
 
-    private fun enterRoomUrl(snapshot: RoomSnapshot): String = "$REFERER_HOME" +
-        "webcast/room/web/enter/?aid=6383&app_name=douyin_web&live_id=1&device_platform=web" +
-        "&language=zh-CN&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080" +
-        "&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=131.0.0.0" +
-        "&room_id=${snapshot.roomId}&web_rid=${snapshot.webRid}"
-
     private fun searchUrl(keyword: String): String {
         val kw = URLEncoder.encode(keyword, "UTF-8").replace("+", "%20")
         return "https://www.douyin.com/aweme/v1/web/live/search/?device_platform=webapp&aid=6383" +
@@ -599,8 +613,14 @@ class DouyinWebDataSource(
         private const val CACHE_TTL_MS = 15 * 60 * 1000L
         private const val MAX_ROOMS = 80
         private const val DETAIL_REFRESH_MS = 45 * 1000L
-        private const val DETAIL_RETRY_MS = 25 * 1000L
+        private const val DETAIL_RETRY_MS = 40 * 1000L
         private const val DRAWN_KEEP_MS = 2 * 60 * 1000L
+
+        /** 福袋明细请求最大并发数：避免瞬发大量签名请求触发平台风控导致返回空明细 */
+        private const val MAX_CONCURRENT_DETAILS = 3
+
+        /** 单轮刷新最多请求多少条直播间的福袋明细 */
+        private const val MAX_DETAIL_FETCH_PER_CYCLE = 24
 
         /** 内容分区页抓取结果缓存时间 */
         private const val CATEGORY_DISCOVERY_TTL_MS = 15 * 60 * 1000L
